@@ -1,5 +1,7 @@
 # AI Usage Tracker
 
+[![CI](https://github.com/Wally-SC/ai-usage-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/Wally-SC/ai-usage-tracker/actions/workflows/ci.yml)
+
 Registra o consumo de ferramentas de IA (Devin, Copilot, Bedrock) por pessoa desenvolvedora e expõe consultas de histórico e resumo mensal.
 
 - **API:** Go 1.25 (`net/http` da stdlib), porta 8080
@@ -30,6 +32,19 @@ cd frontend && npx ng test                  # frontend (Vitest)
 ```
 
 Os testes do backend não precisam de Docker: rodam a pilha real (handler → service) sobre um repositório em memória com a mesma semântica do DynamoDB.
+
+### Atalhos (Makefile)
+
+`make up`, `make reset` (apaga os dados), `make test`, `make seed`, `make logs`.
+
+### CI
+
+O GitHub Actions (`.github/workflows/ci.yml`) roda a cada push em três jobs:
+- **api:** `gofmt`, `go vet` e `go test`.
+- **frontend:** `ng test` e `ng build`.
+- **smoke:** sobe o `docker compose` de verdade, espera o seed terminar com sucesso e consulta `/health` e a listagem pelo nginx do frontend.
+
+O smoke já pegou um bug real: o script de init estava versionado sem permissão de execução (feito no Windows) e o LocalStack o recusava em Linux.
 
 ### Frontend em modo dev
 
@@ -205,7 +220,7 @@ Decisões:
 
 - Não há teste de integração automatizado do repositório Dynamo contra o LocalStack. A verificação foi manual, com curl, e está registrada acima.
 - A tela não pagina os eventos recentes: mostra os 10 últimos, embora a API já ofereça `next_token`.
-- Sem CI, OpenAPI e Makefile (diferenciais opcionais).
+- Sem especificação OpenAPI (diferencial opcional).
 
 ## Como a IA foi usada
 
