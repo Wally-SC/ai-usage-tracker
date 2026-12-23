@@ -2,7 +2,7 @@
 
 > **Ferramentas:** **Claude Code** (terminal: arquitetura, backend Go, infra, revisão e reestruturação do README) e **Antigravity / Gemini** (evolução do frontend Angular, paginação `next_token`, registro de eventos, tema visual, rebuild Docker e auditoria de aderência ao prompt), usados como par técnico. Eu escrevi a especificação,
 > configurei as regras e o agente de revisão, revisei as decisões e decidi o que corrigir. Este registro é
-> factual: nenhum tempo ou métrica foi estimado. Os pontos marcados com ✍️ ainda dependem da minha revisão.
+> factual: nenhum tempo ou métrica foi estimado.
 
 ## Sumário
 
@@ -13,7 +13,7 @@
 5. [Erros encontrados e corrigidos](#5-erros-encontrados-e-corrigidos)
 6. [Sugestões modificadas ou descartadas](#6-sugestões-modificadas-ou-descartadas)
 7. [Diferenças entre o prompt inicial e a entrega](#7-diferenças-entre-o-prompt-inicial-e-a-entrega)
-8. [Lacunas para completar](#8-lacunas-para-completar)
+8. [Minha visão e aprendizados](#8-minha-visão-e-aprendizados)
 
 ---
 
@@ -27,7 +27,7 @@
 | Seed e frontend | Escreveu o seed, a tela inicial, depois paginação (`next_token`), registro (`POST /events`) e paleta azul/laranja | Pedi as melhorias, testei no navegador e escolhi o visual inspirado no Itaú | `ng test` (16 testes), `ng build` e navegador (`:4200`) |
 | CI e GitHub | Escreveu o workflow e o Makefile e publicou o repositório | Escolhi repositório público e quais diferenciais priorizar | 3 jobs verdes no GitHub Actions |
 | Revisão | Aplicou as correções que eu decidi, cada uma com teste | Revisei o código, encontrei os problemas e decidi o que corrigir (§5) | Cada correção com um teste que reproduz o problema |
-| Documentação | Escreveu README e este arquivo | Pedi a estrutura do README e revisei este registro | ✍️ |
+| Documentação | Escreveu README e este arquivo | Pedi a estrutura do README, corrigi o prompt inicial registrado aqui e a atribuição dos erros | Releitura e conferência contra o código |
 
 ---
 
@@ -221,7 +221,7 @@ Fase 1 Backend Go (`go vet`, `go test -race`) → Fase 2 Infra e Seed → Fase 3
 | Configuração e dinheiro | `config/`, `domain/money.go` | `config_test.go`; testes de micro-USD (arredondamento, JSON, soma de 1 milhão de micro-transações) |
 | Infra | Dockerfiles (`HEALTHCHECK`, usuário 10001, target `test`), compose (healthchecks, profile `test`), `init-aws.sh`, seed | `docker compose down -v && up` do zero; `docker compose --profile test run --rm tests`; job `smoke` no CI |
 | Frontend | Tela, service, estados (`DashboardState`, `LoadMoreState`, `SubmitEventState`), `EventComposer`, tema e 16 testes Vitest | `ng test --watch=false`, `ng build --configuration production`, `curl` em `:4200` e verificação no navegador |
-| Documentação | README e este arquivo | ✍️ Revisão minha do texto |
+| Documentação | README e este arquivo | Releitura minha; cada afirmação conferida contra o código e a execução |
 
 **Consultas de documentação em vez de memória:** antes de escrever o repositório, a IA consultou via Context7 o
 `BaseEndpoint`, o `TransactionCanceledException.CancellationReasons` e o `NewQueryPaginator` do aws-sdk-go-v2. No
@@ -249,11 +249,10 @@ Angular, consultou o guia da versão 22 (`@Service()`, `HttpClient` disponível 
 | Após alterar o frontend e subir para o GitHub, `http://localhost:4200` ainda exibia a versão anterior (container Docker criado antes do commit) | Verificação com `docker compose ps` e `curl` no HTML servido | Executado `docker compose up -d --build frontend` e conferido o novo bundle em `:4200` |
 | `NaN` e `Inf` são barrados pelo `encoding/json` via HTTP, mas `service.ValidateEvent` (chamada direta em Go) usa apenas `<= 0` / `< 0` | Auditoria do código contra o prompt | `math.IsNaN`/`math.IsInf` em `domain.ValidateEvent`, com testes |
 | A primeira versão da API **somava `quantity` entre ferramentas** (`total_quantity` = ACUs + requisições + tokens), contrariando o prompt inicial, e o contrato divergia dele: listagem em `events`, `by_tool` como lista, sem `last_activity` | Minha auditoria do código contra o prompt inicial | `total_quantity` removido; `by_tool` como objeto com as 3 chaves; `last_activity` (UTC, `null` no mês vazio); listagem em `items`. Na tela, o card "Quantidade" virou "Última atividade" e toda quantidade aparece com a unidade da ferramenta. Testes no Go e no Angular cobrem o novo contrato |
-
 | Edições automáticas de vários arquivos não foram aplicadas porque o checkout no Windows estava com fim de linha CRLF e os padrões esperavam LF; o código ficou com chaves `pk`/`sk` antigas | `go vet` (erro de tipo) e conferência com `grep` antes de rodar | Arquivos normalizados para LF, `*.go text eol=lf` no `.gitattributes` e cada trecho conferido |
 | O `go test -race` não compila no Windows sem gcc (CGO) | Execução local | Target `test` no Dockerfile (Go com gcc) e serviço `tests` no compose; `-race` executado no container |
 | Duas ferramentas editavam a mesma pasta ao mesmo tempo, com risco de uma sobrescrever a outra | Conferência dos horários de modificação dos arquivos | Trabalho isolado num `git worktree`; conflitos do rebase resolvidos arquivo a arquivo |
-✍️ *Acrescente erros que eu encontrei sozinho ao revisar o código.*
+| O `docs/IA.md` listava como "prompt inicial" o prompt de preparação do ambiente, e não a especificação que eu de fato usei | Eu, lendo o documento | §3.1 substituída pelo prompt real |
 
 ---
 
@@ -302,9 +301,44 @@ O `-race` foi executado no container `tests` e roda no CI, ambos em Linux.
 
 ---
 
-## 8. Lacunas para completar
+## 8. Minha visão e aprendizados
 
-- ✍️ **Onde a IA mais ajudou** e onde atrapalhou, na minha visão.
-- ✍️ **O que foi novo para mim** (Go, DynamoDB, Angular, LocalStack) e o que aprendi.
-- ✍️ **O que verifiquei pessoalmente:** o que li, executei ou mudei por conta própria, e o que consigo explicar na
-  entrevista (modelagem, cálculo do resumo, validação, estados do frontend).
+### O que foi novo para mim
+
+- **Go:** organizar uma API em camadas (handler, service, domain, repository) com a biblioteca padrão, tratar
+  erros com contexto (`%w`, `errors.Is`) e escrever testes table-driven sem framework de mock.
+- **DynamoDB e LocalStack:** modelar a tabela a partir das consultas, e não das entidades. Isso inclui a chave
+  composta `PK`/`SK` que atende tudo com `Query` (sem `Scan`), a ordenação pelo `SK` em UTC com largura fixa e a
+  transação com item-trava para garantir o `409` mesmo com `timestamp` ou `developer_id` diferente.
+
+### O que verifiquei pessoalmente
+
+- **Rodei o sistema:** subi o `docker compose`, abri `localhost:4200`, usei os atalhos e o registro de evento e
+  conferi os estados da tela.
+- **Testei a API com `curl`:** eventos válidos (201), inválidos com todos os erros (400) e duplicados (409).
+- **Li o código das camadas** e consigo explicar o fluxo de uma requisição do handler até o DynamoDB.
+- **Revisei as decisões:** chaves `PK`/`SK` e a trava `EVT#`, custos em micro-USD, `404` × `200` zerado no resumo
+  e CORS restrito em vez de proxy.
+
+### Onde a IA mais ajudou
+
+- **Velocidade de entrega:** API, infraestrutura, frontend, seed, CI e documentação ficaram de pé rápido, o que
+  sobrou tempo para revisar e corrigir.
+- **Achar bugs:** a revisão e os testes pegaram erros reais que passariam despercebidos (§5), como o segundo erro de
+  tipo sumindo do 400, o `next_token` levando a uma página vazia e o script do LocalStack sem permissão de execução
+  em Linux.
+- **Documentação atual em vez de memória:** a consulta à documentação do aws-sdk-go-v2 (Context7) e do Angular 22
+  evitou APIs desatualizadas.
+
+### Onde a IA atrapalhou (fatos registrados)
+
+- **Desviou da especificação:** a primeira versão não seguiu o meu prompt em pontos de contrato (somava `quantity`
+  entre ferramentas, `by_tool` como lista, sem `last_activity`) e de desenho (float em vez de micro-USD, proxy em
+  vez de CORS). Só percebi auditando o código contra o prompt (§5 e §7).
+- **Afirmações sem prova:** o README dizia que o repositório em memória tinha "a mesma semântica" do DynamoDB antes
+  de existir um teste que provasse isso.
+- **Ruído no processo:** escreveu no README uma frase na minha voz, colocou coautoria nos commits sem eu pedir e
+  escreveu a mensagem de um commit descrevendo mudanças que estavam em outro. Corrigi os três.
+- **Ambiente:** edições automáticas que falharam em silêncio por causa do fim de linha CRLF do Windows, e o `-race`
+  que não roda sem gcc, o que exigiu o container de testes.
+
