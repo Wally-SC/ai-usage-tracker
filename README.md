@@ -1,0 +1,217 @@
+# AI Usage Tracker
+
+Registra o consumo de ferramentas de IA (Devin, Copilot, Bedrock) por pessoa desenvolvedora e expõe consultas de histórico e resumo mensal.
+
+- **API:** Go 1.25 (`net/http` da stdlib), porta 8080
+- **Banco:** DynamoDB no LocalStack, porta 4566
+- **Frontend:** Angular 22 (standalone, signals, zoneless), porta 4200
+
+## Como rodar
+
+```bash
+docker compose up --build
+```
+
+Depois abra **http://localhost:4200** e busque por `alice`, `bruno` ou `carla`.
+
+Não há passo manual. A ordem de subida é:
+1. O LocalStack sobe e `infra/localstack/init-dynamodb.sh` cria a tabela (idempotente). O healthcheck só fica verde quando a tabela existe.
+2. A API sobe depois disso (`depends_on: service_healthy`).
+3. O serviço `seed` espera o `/health` da API, envia os eventos de exemplo e sai.
+4. O frontend (nginx) serve a aplicação e encaminha `/api/*` para a API.
+
+Verificado subindo do zero com `docker compose down -v && docker compose up --build`.
+
+### Testes
+
+```bash
+cd api && go test ./... && go vet ./...     # backend
+cd frontend && npx ng test                  # frontend (Vitest)
+```
+
+Os testes do backend não precisam de Docker: rodam a pilha real (handler → service) sobre um repositório em memória com a mesma semântica do DynamoDB.
+
+### Frontend em modo dev
+
+```bash
+docker compose up localstack api seed   # backend
+cd frontend && npm start                # http://localhost:4200, com proxy /api -> :8080
+```
+
+### Configuração (variáveis de ambiente)
+
+| Variável | Padrão | Uso |
+|---|---|---|
+| `PORT` | `8080` | Porta HTTP da API |
+| `TABLE_NAME` | `ai_usage_events` | Tabela do DynamoDB |
+| `AWS_REGION` | `us-east-1` | Região do client |
+| `DYNAMODB_ENDPOINT` | *(vazio)* | Endpoint customizado. Vazio usa a AWS real; no compose aponta para o LocalStack |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | No compose são `test`/`test` (o LocalStack aceita qualquer valor) |
+
+## API
+
+Todo erro usa o mesmo formato: `{"errors":[{"field":"...","message":"..."}]}`.
+
+### `POST /events`
+
+```bash
+curl -X POST localhost:8080/events -d '{
+  "event_id": "11111111-1111-4111-8111-111111111111",
+  "developer_id": "alice",
+  "tool": "copilot",
+  "quantity": 10,
+  "cost_usd": 0.1,
+  "timestamp": "2026-12-10T09:00:00Z"
+}'
+```
+
+| Status | Quando |
+|---|---|
+| 201 | Evento gravado. O corpo é o evento normalizado |
+| 400 | Entrada inválida. Lista **todos** os erros, não só o primeiro |
+| 409 | `event_id` já registrado, mesmo que com outro developer ou timestamp |
+
+Regras de validação:
+- `event_id`: UUID. É guardado em minúsculas, então a mesma UUID em maiúsculas conta como duplicada.
+- `developer_id`: obrigatório. Espaços nas pontas são removidos.
+- `tool`: `devin`, `copilot` ou `bedrock`.
+- `quantity`: maior que 0.
+- `cost_usd`: maior ou igual a 0. Os dois campos numéricos são obrigatórios: ausente é diferente de zero.
+- `timestamp`: ISO-8601 com fuso (perfil RFC 3339), sem estar no futuro. É guardado em UTC.
+
+Se um campo vem com tipo errado (ex.: `"quantity": "dez"`), a resposta informa esse campo e também os erros dos outros campos.
+
+Exemplo de 400:
+
+```json
+{"errors":[
+  {"field":"event_id","message":"deve ser um UUID válido"},
+  {"field":"tool","message":"deve ser devin, copilot ou bedrock"},
+  {"field":"timestamp","message":"não pode estar no futuro"}
+]}
+```
+
+### `GET /developers/{id}/events?limit=20&next_token=...`
+
+Lista do mais recente para o mais antigo. `limit` tem padrão 20 e precisa estar entre 1 e 100; fora disso a resposta é 400, sem ajuste silencioso. Quando há mais páginas, a resposta traz um `next_token` opaco para passar na próxima chamada.
+
+```json
+{"events":[{"event_id":"...","tool":"bedrock","timestamp":"2026-12-11T09:00:00Z", "...": "..."}],
+ "next_token":"MjAyNi0xMi0xMFQwOTow..."}
+```
+
+Respostas: 404 se o developer não tem nenhum evento; 400 se `limit` ou `next_token` forem inválidos (os dois erros vêm juntos).
+
+### `GET /developers/{id}/summary?month=2026-12`
+
+Totais do mês e a quebra por ferramenta. Sem `month`, usa o mês corrente. Os meses são contados em UTC. As três ferramentas sempre aparecem em `by_tool`, mesmo zeradas, para o contrato ser estável.
+
+```json
+{"developer_id":"alice","month":"2026-12","total_events":2,"total_quantity":1510,"total_cost_usd":0.3,
+ "by_tool":[{"tool":"devin","events":0,"quantity":0,"cost_usd":0},
+            {"tool":"copilot","events":1,"quantity":10,"cost_usd":0.1},
+            {"tool":"bedrock","events":1,"quantity":1500,"cost_usd":0.2}]}
+```
+
+Respostas: 400 para `month` fora do formato `AAAA-MM`; 404 só se o developer não tem nenhum evento. Um developer conhecido sem uso no mês recebe 200 com zeros: "não usou em outubro" é uma resposta válida, não um recurso inexistente.
+
+### `GET /health`
+
+200 `{"status":"ok"}` quando a API acessa a tabela (`DescribeTable`); 503 caso contrário.
+
+## Modelagem do DynamoDB
+
+Uma tabela `ai_usage_events`, chaves genéricas `pk` (partition) e `sk` (sort), `PAY_PER_REQUEST`.
+
+| Item | `pk` | `sk` |
+|---|---|---|
+| Evento | `DEV#<developer_id>` | `<timestamp UTC>#<event_id>` |
+| Trava de idempotência | `EVENT#<event_id>` | `EVENT#<event_id>` |
+
+O timestamp no `sk` tem largura fixa (`2026-12-10T09:00:00.000000000Z`): sempre 9 casas de nanossegundo e sempre em UTC. Assim a ordem alfabética é a ordem cronológica. Com o RFC 3339 comum, que corta zeros, `…05Z` ficaria depois de `…05.5Z`. O `event_id` no fim evita colisão de dois eventos no mesmo instante.
+
+### Como cada consulta é atendida, sem Scan
+
+| Consulta | Operação |
+|---|---|
+| Gravar com 409 em duplicado | `TransactWriteItems` com dois `Put`, ambos com `attribute_not_exists(pk)` |
+| Eventos do developer, mais recente primeiro | `Query pk = DEV#alice`, `ScanIndexForward=false`, `Limit` |
+| Resumo do mês | `Query pk = DEV#alice AND begins_with(sk, "2026-12")`, paginando até o fim |
+| Developer existe? (para o 404 do resumo) | `Query pk = DEV#alice`, `Limit=1` |
+
+### Por que a trava de idempotência
+
+Como a chave do evento contém developer e timestamp, um `attribute_not_exists` só no item do evento não pega o mesmo `event_id` enviado com outro timestamp. O item-trava `EVENT#<id>` torna o `event_id` único na tabela inteira, e a transação garante que ou os dois itens são gravados, ou nenhum é. Testado contra o LocalStack: o duplicado responde 409 e nenhum item do segundo developer fica gravado.
+
+**Custo:** uma transação consome o dobro de WCU por item, e são dois itens. Cada evento custa cerca de 4× uma escrita simples. Para este volume isso é aceitável em troca da garantia.
+
+### Paginação
+
+O `next_token` é o `sk` do último item (`LastEvaluatedKey`) em base64url. O `pk` não vai no token: é refeito a partir do `{id}` da URL, então um token não serve para ler outro developer. Um token forjado é rejeitado com 400 antes de chegar ao banco.
+
+### Alternativas consideradas
+
+- **`pk = developer_id`, `sk = event_id` + GSI por timestamp:** exige um índice extra (custo de escrita dobrado e leitura eventualmente consistente) para algo que a sort key composta já resolve.
+- **Partição por mês (`DEV#alice#2026-12`):** deixa o resumo mais barato, mas a listagem "mais recentes" passaria a atravessar várias partições. Não compensa no volume do case.
+- **Agregados pré-calculados (contadores por mês):** o resumo ficaria O(1), mas cada escrita teria de atualizar contadores, com mais risco de inconsistência. Fica como evolução se o volume por developer crescer muito.
+
+## Decisões
+
+- **Camadas:** o `handler` só traduz HTTP. O `service` concentra validação, resumo e erros de domínio (`ErrNotFound`, `ErrDuplicate`) e declara a interface `Repository` de que precisa. O `repository` isola o DynamoDB. O service não importa o aws-sdk.
+- **Repositório em memória:** é uma segunda implementação de `Repository`, com a mesma semântica (ordem, cursor, duplicidade). Os testes usam ela em vez de mocks.
+- **Relógio injetado:** `service.New(repo, time.Now)`. Os testes fixam "agora" para testar "timestamp no futuro" e "mês corrente" de forma determinística.
+- **Somas com float arredondadas em 6 casas**, para o resumo não mostrar `0.30000000000000004`.
+- **Logs JSON** (`log/slog`) com método, rota, status e duração. Erros 500 vão completos para o log e genéricos para o cliente.
+- **Graceful shutdown:** no SIGTERM o servidor para de aceitar conexões e espera as requisições em andamento por até 10 s.
+- **Docker multi-stage:** binário estático sobre `distroless/static:nonroot`.
+- **LocalStack fixado em `3.8`** para o build ser reprodutível.
+
+## Seed
+
+`scripts/seed.sh` roda automaticamente no `docker compose up` (serviço `seed`). Também pode ser rodado à mão:
+
+```bash
+./scripts/seed.sh                          # API em localhost:8080
+API_URL=http://outra:8080 ./scripts/seed.sh
+```
+
+- **18 eventos válidos:** 3 developers (`alice`, `bruno`, `carla`), as 3 ferramentas, no mês corrente e no anterior.
+- **3 eventos inválidos**, que devem voltar 400: ferramenta desconhecida; `quantity` zero com custo negativo; UUID inválido + developer vazio + timestamp no futuro.
+
+Os timestamps são **relativos à data de execução** (1 a 50 dias atrás). Assim o mês corrente sempre tem dados, não importa quando o projeto for rodado, e nada cai no futuro. Os `event_id` são fixos: rodar de novo devolve 409 e não duplica nada. O script termina com código ≠ 0 se algum status vier diferente do esperado.
+
+## Frontend
+
+Uma tela: campos de developer e mês, cards de resumo, tabela por ferramenta e os 10 eventos mais recentes.
+
+| Arquivo (`src/app/usage/`) | Papel |
+|---|---|
+| `usage.models.ts` | Interfaces que espelham o JSON da API, em snake_case |
+| `usage-api.ts` | Único ponto de HTTP, tipado (`@Service`, o singleton do Angular 22) |
+| `dashboard-state.ts` | O tipo do estado da tela e a tradução de erro HTTP para estado |
+| `usage-dashboard.*` | Container: formulário, estado e chamadas |
+| `summary-cards.ts`, `tool-table.ts`, `recent-events.ts` | Apresentação pura, recebem dados via `input()` |
+| `format.ts` | Formatação (`Intl`, pt-BR, USD), fora dos templates |
+
+Decisões:
+- **O estado é uma união discriminada**, não vários booleanos: `idle | loading | empty | error | success`. O template trata cada caso, e o TypeScript impede acessar `summary` fora do sucesso.
+- **404 vira estado vazio** ("nenhum evento para X"). Os outros erros viram estado de erro; num 400, a tela mostra as mensagens que a API devolveu. Um mês sem uso de um developer conhecido mostra os cards zerados e a mensagem "Nenhum uso registrado neste mês".
+- **Resumo e eventos são buscados em paralelo** (`forkJoin`). Uma busca nova cancela a anterior, para uma resposta atrasada não sobrescrever a atual.
+- **Sem CORS:** o frontend chama `/api/...` em caminho relativo. No Docker quem encaminha é o nginx; no `ng serve`, o `proxy.conf.json`.
+- **OnPush:** é o padrão no Angular 22, então não é declarado em cada componente (seguindo o guia oficial da versão).
+- **Testes (Vitest):** o service é testado com `HttpTestingController` (URL, parâmetros, propagação do 404). O componente é testado pelo que renderiza em cada estado: inicial, carregando, sucesso, vazio (404), erro (400) e mês sem uso.
+
+## O que faltou / próximos passos
+
+- Não há teste de integração automatizado do repositório Dynamo contra o LocalStack. A verificação foi manual, com curl, e está registrada acima.
+- A tela não pagina os eventos recentes: mostra os 10 últimos, embora a API já ofereça `next_token`.
+- Sem CI, OpenAPI e Makefile (diferenciais opcionais).
+
+## Como a IA foi usada
+
+Desenvolvido com **Claude Code**, guiado pelas regras em `CLAUDE.md` e pelas skills de `.claude/skills/`:
+- Documentação atual do aws-sdk-go-v2 consultada via Context7 antes de escrever o repositório, em vez de gerar a API de memória.
+- Cada decisão de modelagem e de camadas foi explicada antes da implementação, para revisão humana.
+- Testes e `go vet` rodando a cada bloco; endpoints conferidos com curl contra o LocalStack.
+
+*(completar ao final com o que foi aceito, rejeitado ou corrigido)*

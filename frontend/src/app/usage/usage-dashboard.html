@@ -1,0 +1,48 @@
+<header>
+  <h1>AI Usage Tracker</h1>
+  <p class="subtitle">Consumo de ferramentas de IA por pessoa desenvolvedora</p>
+</header>
+
+<form class="filters" (submit)="search($event)">
+  <label>
+    Developer
+    <input
+      name="developer"
+      type="text"
+      placeholder="ex.: alice"
+      autocomplete="off"
+      required
+      [value]="developerId()"
+      (input)="onDeveloperInput($event)"
+    />
+  </label>
+  <label>
+    Mês
+    <input name="month" type="month" required [value]="month()" (input)="onMonthInput($event)" />
+  </label>
+  <button type="submit" [disabled]="!canSearch()">Buscar</button>
+</form>
+
+<section class="result" aria-live="polite">
+  @let current = state();
+  @if (current.status === 'idle') {
+    <p class="muted">Informe um developer e um mês para ver o consumo.</p>
+  } @else if (current.status === 'loading') {
+    <p class="muted" role="status">Carregando…</p>
+  } @else if (current.status === 'empty') {
+    <p class="empty">Nenhum evento encontrado para <strong>{{ current.developerId }}</strong>.</p>
+  } @else if (current.status === 'error') {
+    <div class="error" role="alert">
+      <strong>Não foi possível carregar os dados.</strong>
+      <ul>
+        @for (message of current.messages; track message) {
+          <li>{{ message }}</li>
+        }
+      </ul>
+    </div>
+  } @else if (current.status === 'success') {
+    <app-summary-cards [summary]="current.summary" />
+    <app-tool-table [byTool]="current.summary.by_tool" />
+    <app-recent-events [events]="current.events" />
+  }
+</section>

@@ -1,0 +1,145 @@
+package service
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+)
+
+type Tool string
+
+const (
+	ToolDevin   Tool = "devin"
+	ToolCopilot Tool = "copilot"
+	ToolBedrock Tool = "bedrock"
+)
+
+// Tools lista as ferramentas aceitas, na ordem em que o resumo as apresenta.
+var Tools = []Tool{ToolDevin, ToolCopilot, ToolBedrock}
+
+type Event struct {
+	EventID     string    `json:"event_id"`
+	DeveloperID string    `json:"developer_id"`
+	Tool        Tool      `json:"tool"`
+	Quantity    float64   `json:"quantity"`
+	CostUSD     float64   `json:"cost_usd"`
+	Timestamp   time.Time `json:"timestamp"`
+}
+
+// EventInput é o evento como chegou do cliente, ainda não validado.
+// Quantity e CostUSD são ponteiros para diferenciar "ausente" de "zero".
+type EventInput struct {
+	EventID     string   `json:"event_id"`
+	DeveloperID string   `json:"developer_id"`
+	Tool        string   `json:"tool"`
+	Quantity    *float64 `json:"quantity"`
+	CostUSD     *float64 `json:"cost_usd"`
+	Timestamp   string   `json:"timestamp"`
+
+	// TypeErrors traz campos que vieram com o tipo JSON errado. Eles são
+	// reportados como estão, sem gerar um segundo erro para o mesmo campo.
+	TypeErrors []FieldError `json:"-"`
+}
+
+var (
+	ErrNotFound      = errors.New("developer sem eventos")
+	ErrDuplicate     = errors.New("event_id já registrado")
+	ErrInvalidCursor = errors.New("cursor de paginação inválido")
+)
+
+type FieldError struct {
+	Field   string `json:"field,omitempty"`
+	Message string `json:"message"`
+}
+
+// ValidationError carrega todos os erros de entrada encontrados, não só o primeiro.
+type ValidationError struct {
+	Errors []FieldError
+}
+
+func (e *ValidationError) Error() string {
+	parts := make([]string, len(e.Errors))
+	for i, fe := range e.Errors {
+		parts[i] = fe.Field + ": " + fe.Message
+	}
+	return "entrada inválida: " + strings.Join(parts, "; ")
+}
+
+func invalid(field, message string) *ValidationError {
+	return &ValidationError{Errors: []FieldError{{Field: field, Message: message}}}
+}
+
+var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// ValidateEvent confere todas as regras e devolve todos os erros de uma vez.
+// O event_id vai para minúsculas para que a mesma UUID em caixa diferente
+// conte como duplicada.
+func ValidateEvent(in EventInput, now time.Time) (Event, []FieldError) {
+	errs := append([]FieldError(nil), in.TypeErrors...)
+	add := func(field, message string) {
+		for _, fe := range errs {
+			if fe.Field == field {
+				return
+			}
+		}
+		errs = append(errs, FieldError{Field: field, Message: message})
+	}
+
+	e := Event{
+		EventID:     strings.ToLower(in.EventID),
+		DeveloperID: strings.TrimSpace(in.DeveloperID),
+		Tool:        Tool(in.Tool),
+	}
+
+	if !uuidPattern.MatchString(e.EventID) {
+		add("event_id", "deve ser um UUID válido")
+	}
+	if e.DeveloperID == "" {
+		add("developer_id", "é obrigatório")
+	}
+	if !isKnownTool(e.Tool) {
+		add("tool", "deve ser devin, copilot ou bedrock")
+	}
+
+	switch {
+	case in.Quantity == nil:
+		add("quantity", "é obrigatório")
+	case *in.Quantity <= 0:
+		add("quantity", "deve ser maior que 0")
+	default:
+		e.Quantity = *in.Quantity
+	}
+
+	switch {
+	case in.CostUSD == nil:
+		add("cost_usd", "é obrigatório")
+	case *in.CostUSD < 0:
+		add("cost_usd", "não pode ser negativo")
+	default:
+		e.CostUSD = *in.CostUSD
+	}
+
+	ts, err := time.Parse(time.RFC3339, in.Timestamp)
+	switch {
+	case in.Timestamp == "":
+		add("timestamp", "é obrigatório")
+	case err != nil:
+		add("timestamp", "deve estar em ISO-8601 com fuso, ex.: 2026-12-01T10:00:00Z")
+	case ts.After(now):
+		add("timestamp", "não pode estar no futuro")
+	default:
+		e.Timestamp = ts.UTC()
+	}
+
+	return e, errs
+}
+
+func isKnownTool(t Tool) bool {
+	for _, known := range Tools {
+		if t == known {
+			return true
+		}
+	}
+	return false
+}

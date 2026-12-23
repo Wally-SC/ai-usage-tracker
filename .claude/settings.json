@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(go build:*)", "Bash(go test:*)", "Bash(go vet:*)", "Bash(gofmt:*)",
+      "Bash(go mod:*)", "Bash(docker compose:*)", "Bash(awslocal:*)",
+      "Bash(npx ng test:*)", "Bash(npx ng build:*)", "Bash(npx ng generate:*)",
+      "Bash(curl http://localhost:*)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          { "type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/gofmt.sh\"" }
+        ]
+      }
+    ]
+  }
+}

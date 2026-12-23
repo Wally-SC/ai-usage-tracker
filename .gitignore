@@ -1,0 +1,22 @@
+# Node / Angular
+node_modules/
+dist/
+.angular/
+
+# Ambiente e logs
+.env
+*.log
+
+# LocalStack
+volume/
+infra/localstack/volume/
+
+# Binários Go
+api/bin/
+api/api
+*.exe
+*.test
+*.out
+
+# Claude Code (local)
+.claude/settings.local.json

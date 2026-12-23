@@ -1,0 +1,190 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"aiusage/internal/service"
+)
+
+// eventItem é o formato do evento gravado na tabela.
+type eventItem struct {
+	PK          string  `dynamodbav:"pk"`
+	SK          string  `dynamodbav:"sk"`
+	EventID     string  `dynamodbav:"event_id"`
+	DeveloperID string  `dynamodbav:"developer_id"`
+	Tool        string  `dynamodbav:"tool"`
+	Quantity    float64 `dynamodbav:"quantity"`
+	CostUSD     float64 `dynamodbav:"cost_usd"`
+	Timestamp   string  `dynamodbav:"timestamp"`
+}
+
+func newEventItem(e service.Event) eventItem {
+	return eventItem{
+		PK:          partitionKey(e.DeveloperID),
+		SK:          sortKey(e),
+		EventID:     e.EventID,
+		DeveloperID: e.DeveloperID,
+		Tool:        string(e.Tool),
+		Quantity:    e.Quantity,
+		CostUSD:     e.CostUSD,
+		Timestamp:   e.Timestamp.UTC().Format(time.RFC3339Nano),
+	}
+}
+
+func (it eventItem) toEvent() (service.Event, error) {
+	ts, err := time.Parse(time.RFC3339Nano, it.Timestamp)
+	if err != nil {
+		return service.Event{}, fmt.Errorf("timestamp do item %s: %w", it.SK, err)
+	}
+	return service.Event{
+		EventID:     it.EventID,
+		DeveloperID: it.DeveloperID,
+		Tool:        service.Tool(it.Tool),
+		Quantity:    it.Quantity,
+		CostUSD:     it.CostUSD,
+		Timestamp:   ts,
+	}, nil
+}
+
+type Dynamo struct {
+	client *dynamodb.Client
+	table  string
+}
+
+func NewDynamo(client *dynamodb.Client, table string) *Dynamo {
+	return &Dynamo{client: client, table: table}
+}
+
+// Save grava, numa transação, o evento e um item-trava com chave EVENT#<id>.
+// A chave do evento contém developer e timestamp, então só ela não impediria
+// o mesmo event_id com outro timestamp. A trava garante o event_id único na
+// tabela inteira. Se qualquer condição falhar, nada é gravado.
+func (d *Dynamo) Save(ctx context.Context, e service.Event) error {
+	item, err := attributevalue.MarshalMap(newEventItem(e))
+	if err != nil {
+		return fmt.Errorf("serializar evento: %w", err)
+	}
+	guardKey := &types.AttributeValueMemberS{Value: eventIDGuardKey(e.EventID)}
+	guard := map[string]types.AttributeValue{"pk": guardKey, "sk": guardKey}
+	notExists := aws.String("attribute_not_exists(pk)")
+
+	_, err = d.client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+		TransactItems: []types.TransactWriteItem{
+			{Put: &types.Put{TableName: &d.table, Item: guard, ConditionExpression: notExists}},
+			{Put: &types.Put{TableName: &d.table, Item: item, ConditionExpression: notExists}},
+		},
+	})
+
+	var canceled *types.TransactionCanceledException
+	if errors.As(err, &canceled) && conditionFailed(canceled) {
+		return service.ErrDuplicate
+	}
+	if err != nil {
+		return fmt.Errorf("dynamodb TransactWriteItems: %w", err)
+	}
+	return nil
+}
+
+func conditionFailed(e *types.TransactionCanceledException) bool {
+	for _, r := range e.CancellationReasons {
+		if aws.ToString(r.Code) == "ConditionalCheckFailed" {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *Dynamo) ListByDeveloper(ctx context.Context, developerID string, limit int, cursor string) ([]service.Event, string, error) {
+	pk := &types.AttributeValueMemberS{Value: partitionKey(developerID)}
+	in := &dynamodb.QueryInput{
+		TableName:                 &d.table,
+		KeyConditionExpression:    aws.String("pk = :pk"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":pk": pk},
+		ScanIndexForward:          aws.Bool(false), // sk decrescente = mais recente primeiro
+		Limit:                     aws.Int32(int32(limit)),
+	}
+	if cursor != "" {
+		if !validSortKey(cursor) {
+			return nil, "", service.ErrInvalidCursor
+		}
+		in.ExclusiveStartKey = map[string]types.AttributeValue{
+			"pk": pk,
+			"sk": &types.AttributeValueMemberS{Value: cursor},
+		}
+	}
+
+	out, err := d.client.Query(ctx, in)
+	if err != nil {
+		return nil, "", fmt.Errorf("dynamodb Query: %w", err)
+	}
+	events, err := toEvents(out.Items)
+	if err != nil {
+		return nil, "", err
+	}
+
+	var next string
+	if sk, ok := out.LastEvaluatedKey["sk"].(*types.AttributeValueMemberS); ok {
+		next = sk.Value
+	}
+	return events, next, nil
+}
+
+// ListByDeveloperInMonth funciona porque o sk começa com o timestamp em UTC:
+// begins_with(sk, "2026-12") pega exatamente o mês. A Query devolve no máximo
+// 1 MB por chamada, então o paginator segue até a última página.
+func (d *Dynamo) ListByDeveloperInMonth(ctx context.Context, developerID, month string) ([]service.Event, error) {
+	paginator := dynamodb.NewQueryPaginator(d.client, &dynamodb.QueryInput{
+		TableName:              &d.table,
+		KeyConditionExpression: aws.String("pk = :pk AND begins_with(sk, :month)"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":pk":    &types.AttributeValueMemberS{Value: partitionKey(developerID)},
+			":month": &types.AttributeValueMemberS{Value: month},
+		},
+	})
+
+	var events []service.Event
+	for paginator.HasMorePages() {
+		out, err := paginator.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("dynamodb Query: %w", err)
+		}
+		page, err := toEvents(out.Items)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, page...)
+	}
+	return events, nil
+}
+
+// Ping confere se a tabela existe e responde: é o que o /health precisa saber.
+func (d *Dynamo) Ping(ctx context.Context) error {
+	if _, err := d.client.DescribeTable(ctx, &dynamodb.DescribeTableInput{TableName: &d.table}); err != nil {
+		return fmt.Errorf("dynamodb DescribeTable %s: %w", d.table, err)
+	}
+	return nil
+}
+
+func toEvents(items []map[string]types.AttributeValue) ([]service.Event, error) {
+	var raw []eventItem
+	if err := attributevalue.UnmarshalListOfMaps(items, &raw); err != nil {
+		return nil, fmt.Errorf("desserializar eventos: %w", err)
+	}
+	events := make([]service.Event, 0, len(raw))
+	for _, it := range raw {
+		e, err := it.toEvent()
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, e)
+	}
+	return events, nil
+}
