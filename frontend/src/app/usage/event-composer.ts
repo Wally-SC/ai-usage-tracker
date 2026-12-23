@@ -116,12 +116,13 @@ import { Tool, TOOLS, UsageEvent } from './usage.models';
   `,
   styles: `
     .composer {
-      background: #ffffff;
-      border: 1px solid #cbd5e1;
-      border-radius: 12px;
-      padding: 1.15rem 1.25rem;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-soft);
+      border-top: 3px solid var(--itau-orange);
+      border-radius: 16px;
+      padding: 1.3rem 1.5rem;
       margin-bottom: 1.5rem;
-      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+      box-shadow: 0 6px 18px rgba(16, 27, 51, 0.05);
     }
     .composer-header {
       display: flex;
@@ -133,32 +134,33 @@ import { Tool, TOOLS, UsageEvent } from './usage.models';
     h2 {
       margin: 0;
       font-size: 1.05rem;
-      color: #0f172a;
+      color: var(--itau-blue-deep);
     }
     .composer-hint {
-      margin: 0.2rem 0 0;
+      margin: 0.25rem 0 0;
       font-size: 0.85rem;
-      color: #475569;
+      color: var(--text-muted);
     }
     code {
-      background: #f1f5f9;
-      padding: 0.1rem 0.35rem;
-      border-radius: 4px;
+      background: var(--itau-blue-soft);
+      color: var(--itau-blue);
+      padding: 0.12rem 0.4rem;
+      border-radius: 5px;
       font-size: 0.8125rem;
     }
     .close-btn {
-      padding: 0.35rem 0.75rem;
-      border: 1px solid #cbd5e1;
-      border-radius: 8px;
-      background: #ffffff;
-      color: #475569;
+      padding: 0.4rem 0.85rem;
+      border: 1px solid var(--itau-blue-border);
+      border-radius: 9px;
+      background: var(--itau-blue-soft);
+      color: var(--itau-blue);
       font: inherit;
       font-size: 0.85rem;
+      font-weight: 600;
       cursor: pointer;
     }
     .close-btn:hover {
-      background: #f8fafc;
-      color: #0f172a;
+      background: #dfe9f9;
     }
     .composer-form {
       display: grid;
@@ -172,24 +174,29 @@ import { Tool, TOOLS, UsageEvent } from './usage.models';
     label {
       display: flex;
       flex-direction: column;
-      gap: 0.3rem;
+      gap: 0.35rem;
       font-size: 0.8125rem;
-      font-weight: 500;
-      color: #334155;
+      font-weight: 600;
+      color: var(--itau-blue-deep);
     }
     input,
     select {
-      padding: 0.5rem 0.7rem;
-      border: 1px solid #cbd5e1;
-      border-radius: 8px;
+      padding: 0.6rem 0.8rem;
+      border: 1px solid #cfd9ea;
+      border-radius: 10px;
       font: inherit;
-      color: #0f172a;
+      color: var(--text-main);
+      background: #fbfcfe;
+    }
+    input:focus,
+    select:focus {
       background: #ffffff;
+      border-color: var(--itau-blue);
     }
     input:focus-visible,
     select:focus-visible,
     button:focus-visible {
-      outline: 3px solid #93c5fd;
+      outline: 3px solid var(--focus-ring);
       outline-offset: 2px;
     }
     .submit-wrap {
@@ -197,41 +204,43 @@ import { Tool, TOOLS, UsageEvent } from './usage.models';
     }
     .submit-btn {
       width: 100%;
-      padding: 0.55rem 1.1rem;
+      padding: 0.65rem 1.2rem;
       border: 0;
-      border-radius: 8px;
-      background: #0f766e;
+      border-radius: 10px;
+      background: var(--itau-orange);
       color: #ffffff;
       font: inherit;
       font-weight: 600;
       cursor: pointer;
+      box-shadow: 0 3px 10px rgba(236, 112, 0, 0.22);
     }
     .submit-btn:hover:not(:disabled) {
-      background: #115e59;
+      background: var(--itau-orange-hover);
     }
     .submit-btn:disabled {
-      background: #94a3b8;
+      background: #b9c4d6;
+      box-shadow: none;
       cursor: not-allowed;
     }
     .feedback {
-      margin: 0.9rem 0 0;
-      padding: 0.75rem 0.9rem;
-      border-radius: 8px;
+      margin: 1rem 0 0;
+      padding: 0.8rem 1rem;
+      border-radius: 10px;
       font-size: 0.875rem;
     }
     .feedback.error {
-      background: #fef2f2;
-      border: 1px solid #fecaca;
-      color: #991b1b;
+      background: #fff5f5;
+      border: 1px solid #feb2b2;
+      color: #822727;
     }
     .feedback.error ul {
       margin: 0.4rem 0 0;
       padding-left: 1.2rem;
     }
     .feedback.success {
-      background: #f0fdf4;
-      border: 1px solid #bbf7d0;
-      color: #166534;
+      background: var(--itau-blue-soft);
+      border: 1px solid var(--itau-blue-border);
+      color: var(--itau-blue-deep);
     }
   `,
 })

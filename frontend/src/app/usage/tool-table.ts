@@ -50,11 +50,11 @@ import { ToolSummary } from './usage.models';
   `,
   styles: `
     .table-card {
-      background: #ffffff;
-      border: 1px solid #e2e8f0;
-      border-radius: 12px;
-      padding: 1rem 1.2rem;
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-soft);
+      border-radius: 16px;
+      padding: 1.2rem 1.4rem;
+      box-shadow: 0 4px 14px rgba(16, 27, 51, 0.04);
     }
     .table-wrap {
       overflow-x: auto;
@@ -65,27 +65,33 @@ import { ToolSummary } from './usage.models';
     }
     caption {
       text-align: left;
-      font-weight: 600;
-      font-size: 1rem;
-      color: #0f172a;
-      padding-bottom: 0.75rem;
+      font-weight: 700;
+      font-size: 1.05rem;
+      color: var(--itau-blue-deep);
+      padding-bottom: 0.85rem;
     }
     th,
     td {
-      padding: 0.65rem 0.75rem;
-      border-bottom: 1px solid #f1f5f9;
+      padding: 0.8rem 0.85rem;
+      border-bottom: 1px solid #edf1f7;
       text-align: left;
       white-space: nowrap;
+    }
+    tbody tr {
+      transition: background-color 120ms ease;
+    }
+    tbody tr:hover {
+      background: #f8fafd;
     }
     tbody tr:last-child th,
     tbody tr:last-child td {
       border-bottom: 0;
     }
     thead th {
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       text-transform: uppercase;
-      letter-spacing: 0.03em;
-      color: #64748b;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
       font-weight: 600;
     }
     .num {
@@ -94,39 +100,39 @@ import { ToolSummary } from './usage.models';
     }
     .cost {
       font-weight: 600;
-      color: #0f172a;
+      color: var(--itau-blue-deep);
     }
     .badge {
       display: inline-block;
-      padding: 0.15rem 0.55rem;
+      padding: 0.2rem 0.65rem;
       border-radius: 999px;
       font-size: 0.8125rem;
       font-weight: 600;
     }
-    .badge.tool-devin {
-      background: #ede9fe;
-      color: #5b21b6;
-    }
     .badge.tool-copilot {
-      background: #dbeafe;
-      color: #1e40af;
+      background: #e6eefb;
+      color: #003399;
     }
     .badge.tool-bedrock {
-      background: #fef3c7;
-      color: #92400e;
+      background: #fff0e0;
+      color: #b84f00;
+    }
+    .badge.tool-devin {
+      background: #eaeaf8;
+      color: #2c3282;
     }
     .share-col {
-      min-width: 9rem;
+      min-width: 9.5rem;
     }
     .share-wrap {
       display: flex;
       align-items: center;
-      gap: 0.6rem;
+      gap: 0.65rem;
     }
     .bar {
       flex: 1;
-      height: 0.45rem;
-      background: #f1f5f9;
+      height: 0.5rem;
+      background: #edf1f7;
       border-radius: 999px;
       overflow: hidden;
     }
@@ -134,31 +140,32 @@ import { ToolSummary } from './usage.models';
       display: block;
       height: 100%;
       border-radius: 999px;
-      transition: width 180ms ease-out;
-    }
-    .bar-fill.tool-devin {
-      background: #7c3aed;
+      transition: width 200ms ease-out;
     }
     .bar-fill.tool-copilot {
-      background: #2563eb;
+      background: var(--itau-blue);
     }
     .bar-fill.tool-bedrock {
-      background: #d97706;
+      background: var(--itau-orange);
+    }
+    .bar-fill.tool-devin {
+      background: #464ec2;
     }
     .share-text {
-      min-width: 3rem;
+      min-width: 3.1rem;
       text-align: right;
       font-size: 0.8125rem;
-      color: #475569;
+      color: var(--text-muted);
+      font-weight: 500;
       font-variant-numeric: tabular-nums;
     }
     .empty-month {
       margin: 0;
-      padding: 1rem 1.2rem;
-      background: #ffffff;
-      border: 1px dashed #cbd5e1;
-      border-radius: 12px;
-      color: #475569;
+      padding: 1.15rem 1.4rem;
+      background: var(--bg-surface);
+      border: 1px dashed #c8d4e8;
+      border-radius: 16px;
+      color: var(--text-muted);
     }
   `,
 })

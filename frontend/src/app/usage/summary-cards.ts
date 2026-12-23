@@ -15,7 +15,7 @@ import { MonthlySummary } from './usage.models';
     </div>
     <ul class="cards" aria-label="Resumo do mês">
       @for (card of cards(); track card.label) {
-        <li class="card">
+        <li class="card" [class.highlight]="card.highlight">
           <span class="card-label">{{ card.label }}</span>
           <strong class="card-value">{{ card.value }}</strong>
           <span class="card-detail">{{ card.detail }}</span>
@@ -30,55 +30,61 @@ import { MonthlySummary } from './usage.models';
       justify-content: space-between;
       align-items: baseline;
       gap: 0.5rem;
-      margin-bottom: 0.75rem;
+      margin-bottom: 0.85rem;
+      padding: 0 0.15rem;
     }
     h2 {
       margin: 0;
-      font-size: 1.05rem;
-      color: #0f172a;
+      font-size: 1.1rem;
+      color: var(--itau-blue-deep);
     }
     .context {
       margin: 0;
       font-size: 0.875rem;
-      color: #475569;
+      color: var(--text-muted);
       text-transform: capitalize;
     }
     .context strong {
       text-transform: none;
-      color: #0f172a;
+      color: var(--itau-blue);
     }
     .cards {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
-      gap: 1rem;
+      grid-template-columns: repeat(auto-fit, minmax(12.5rem, 1fr));
+      gap: 1.1rem;
       list-style: none;
       padding: 0;
       margin: 0;
     }
     .card {
-      background: #ffffff;
-      border: 1px solid #e2e8f0;
-      border-radius: 12px;
-      padding: 1.1rem 1.2rem;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-soft);
+      border-top: 3px solid var(--itau-blue);
+      border-radius: 16px;
+      padding: 1.25rem 1.35rem;
       display: flex;
       flex-direction: column;
-      gap: 0.3rem;
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+      gap: 0.35rem;
+      box-shadow: 0 4px 14px rgba(16, 27, 51, 0.04);
+    }
+    .card.highlight {
+      border-top-color: var(--itau-orange);
+      background: linear-gradient(180deg, #fffaf5 0%, #ffffff 42%);
     }
     .card-label {
-      color: #475569;
+      color: var(--text-muted);
       font-size: 0.8125rem;
-      font-weight: 500;
+      font-weight: 600;
     }
     .card-value {
-      font-size: 1.6rem;
+      font-size: 1.7rem;
       line-height: 1.2;
-      color: #0f172a;
+      color: var(--itau-blue-deep);
       font-variant-numeric: tabular-nums;
     }
     .card-detail {
-      color: #64748b;
-      font-size: 0.78rem;
+      color: var(--text-muted);
+      font-size: 0.8rem;
     }
   `,
 })
@@ -97,16 +103,19 @@ export class SummaryCards {
         label: 'Custo total',
         value: formatUsd(s.total_cost_usd),
         detail: s.total_events > 0 ? `Média de ${avgCost} por evento` : 'Sem custos no mês',
+        highlight: true,
       },
       {
         label: 'Eventos',
         value: formatNumber(s.total_events),
         detail: `${activeTools} de ${s.by_tool.length} ferramentas ativas`,
+        highlight: false,
       },
       {
         label: 'Quantidade',
         value: formatNumber(s.total_quantity),
         detail: 'Tokens, requisições ou sessões',
+        highlight: false,
       },
     ];
   });
