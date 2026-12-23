@@ -47,8 +47,10 @@ jobs:
       - run: docker compose up -d --build
       - name: aguardar seed
         run: |
-          code=$(docker compose wait seed)
+          docker compose wait seed || true
           docker compose logs seed
+          code=$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq seed)")
+          echo "seed terminou com código $code"
           test "$code" = "0"
       - name: health e resumo pelo nginx do frontend
         run: |
