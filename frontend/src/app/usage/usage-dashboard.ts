@@ -1,35 +1,45 @@
-import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, signal } from '@angular/core';
 import { forkJoin, Subscription } from 'rxjs';
 
-import { DashboardState, stateFromError } from './dashboard-state';
+import { DashboardState, extractErrorMessages, stateFromError } from './dashboard-state';
+import { EventComposer } from './event-composer';
 import { currentMonth } from './format';
 import { RecentEvents } from './recent-events';
 import { SummaryCards } from './summary-cards';
 import { ToolTable } from './tool-table';
 import { UsageApi } from './usage-api';
+import { UsageEvent } from './usage.models';
 
 const RECENT_EVENTS_LIMIT = 10;
+const QUICK_DEVELOPERS = ['alice', 'bruno', 'carla'] as const;
 
 @Component({
   selector: 'app-usage-dashboard',
-  imports: [SummaryCards, ToolTable, RecentEvents],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [SummaryCards, ToolTable, RecentEvents, EventComposer],
   templateUrl: './usage-dashboard.html',
   styleUrl: './usage-dashboard.css',
 })
 export class UsageDashboard {
   private readonly api = inject(UsageApi);
   private request?: Subscription;
+  private loadMoreRequest?: Subscription;
 
+  protected readonly quickDevelopers = QUICK_DEVELOPERS;
   protected readonly developerId = signal('');
   protected readonly month = signal(currentMonth(new Date()));
   protected readonly state = signal<DashboardState>({ status: 'idle' });
+  protected readonly showComposer = signal(false);
 
   protected readonly canSearch = computed(
     () => this.developerId().trim() !== '' && this.month() !== '' && this.state().status !== 'loading',
   );
 
   constructor() {
-    inject(DestroyRef).onDestroy(() => this.request?.unsubscribe());
+    inject(DestroyRef).onDestroy(() => {
+      this.request?.unsubscribe();
+      this.loadMoreRequest?.unsubscribe();
+    });
   }
 
   protected search(event: Event): void {
@@ -37,21 +47,71 @@ export class UsageDashboard {
     if (!this.canSearch()) {
       return;
     }
-    const developerId = this.developerId().trim();
-    const month = this.month();
+    this.loadDashboard(this.developerId().trim(), this.month());
+  }
 
-    // Cancela uma busca anterior ainda em andamento para uma resposta antiga
-    // não sobrescrever a nova.
-    this.request?.unsubscribe();
-    this.state.set({ status: 'loading' });
+  protected selectDeveloper(dev: string): void {
+    this.developerId.set(dev);
+    if (this.month() !== '') {
+      this.loadDashboard(dev, this.month());
+    }
+  }
 
-    this.request = forkJoin({
-      summary: this.api.getSummary(developerId, month),
-      page: this.api.getRecentEvents(developerId, RECENT_EVENTS_LIMIT),
-    }).subscribe({
-      next: ({ summary, page }) => this.state.set({ status: 'success', summary, events: page.events }),
-      error: (error: unknown) => this.state.set(stateFromError(error, developerId)),
-    });
+  protected toggleComposer(): void {
+    this.showComposer.update((open) => !open);
+  }
+
+  protected onEventCreated(event: UsageEvent): void {
+    const eventMonth = event.timestamp.slice(0, 7);
+    this.developerId.set(event.developer_id);
+    if (eventMonth) {
+      this.month.set(eventMonth);
+    }
+    this.loadDashboard(event.developer_id, eventMonth || this.month());
+  }
+
+  protected loadMoreEvents(): void {
+    const current = this.state();
+    if (
+      current.status !== 'success' ||
+      !current.nextToken ||
+      current.loadMore.status === 'loading'
+    ) {
+      return;
+    }
+
+    this.loadMoreRequest?.unsubscribe();
+    this.state.set({ ...current, loadMore: { status: 'loading' } });
+
+    this.loadMoreRequest = this.api
+      .getRecentEvents(current.summary.developer_id, RECENT_EVENTS_LIMIT, current.nextToken)
+      .subscribe({
+        next: (page) => {
+          const latest = this.state();
+          if (latest.status !== 'success') {
+            return;
+          }
+          const seen = new Set(latest.events.map((e) => e.event_id));
+          const appended = page.events.filter((e) => !seen.has(e.event_id));
+          this.state.set({
+            ...latest,
+            events: [...latest.events, ...appended],
+            nextToken: page.next_token,
+            loadMore: { status: 'idle' },
+          });
+        },
+        error: (error: unknown) => {
+          const latest = this.state();
+          if (latest.status !== 'success') {
+            return;
+          }
+          const [message] = extractErrorMessages(error);
+          this.state.set({
+            ...latest,
+            loadMore: { status: 'error', message },
+          });
+        },
+      });
   }
 
   protected onDeveloperInput(event: Event): void {
@@ -60,5 +120,28 @@ export class UsageDashboard {
 
   protected onMonthInput(event: Event): void {
     this.month.set((event.target as HTMLInputElement).value);
+  }
+
+  private loadDashboard(developerId: string, month: string): void {
+    // Cancela buscas anteriores ainda em andamento para uma resposta antiga
+    // não sobrescrever a nova.
+    this.request?.unsubscribe();
+    this.loadMoreRequest?.unsubscribe();
+    this.state.set({ status: 'loading' });
+
+    this.request = forkJoin({
+      summary: this.api.getSummary(developerId, month),
+      page: this.api.getRecentEvents(developerId, RECENT_EVENTS_LIMIT),
+    }).subscribe({
+      next: ({ summary, page }) =>
+        this.state.set({
+          status: 'success',
+          summary,
+          events: page.events,
+          nextToken: page.next_token,
+          loadMore: { status: 'idle' },
+        }),
+      error: (error: unknown) => this.state.set(stateFromError(error, developerId)),
+    });
   }
 }

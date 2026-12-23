@@ -28,6 +28,15 @@ const events: UsageEvent[] = [
   },
 ];
 
+const secondPageEvent: UsageEvent = {
+  event_id: '22222222-2222-4222-8222-222222222222',
+  developer_id: 'alice',
+  tool: 'devin',
+  quantity: 1,
+  cost_usd: 2.25,
+  timestamp: '2026-12-09T09:00:00Z',
+};
+
 describe('UsageDashboard', () => {
   let fixture: ComponentFixture<UsageDashboard>;
   let http: HttpTestingController;
@@ -55,12 +64,15 @@ describe('UsageDashboard', () => {
     await fixture.whenStable();
   }
 
-  const summaryUrl = (dev: string) => `/api/developers/${dev}/summary?month=2026-12`;
-  const eventsUrl = (dev: string) => `/api/developers/${dev}/events?limit=10`;
+  const summaryUrl = (dev: string, month = '2026-12') => `/api/developers/${dev}/summary?month=${month}`;
+  const eventsUrl = (dev: string, nextToken?: string) =>
+    nextToken
+      ? `/api/developers/${dev}/events?limit=10&next_token=${nextToken}`
+      : `/api/developers/${dev}/events?limit=10`;
 
   it('começa no estado inicial com a busca desabilitada', () => {
     expect(el.textContent).toContain('Informe um developer');
-    expect(el.querySelector('button')!.disabled).toBe(true);
+    expect(el.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
   });
 
   it('mostra carregando enquanto as requisições estão pendentes', async () => {
@@ -82,8 +94,99 @@ describe('UsageDashboard', () => {
     expect(cards).toHaveLength(3);
     expect(cards[0].textContent).toContain('US$');
     expect(el.querySelector('app-tool-table')!.textContent).toContain('Copilot');
+    expect(el.querySelector('app-tool-table')!.textContent).toContain('100%');
     expect(el.querySelectorAll('app-recent-events tbody tr')).toHaveLength(1);
     expect(el.querySelector('app-recent-events caption')!.textContent).toContain('todos os meses');
+    expect(el.querySelector('button.load-more')).toBeNull();
+  });
+
+  it('permite selecionar atalho de developer e buscar direto', async () => {
+    const monthInput = el.querySelector<HTMLInputElement>('input[name="month"]')!;
+    monthInput.value = '2026-12';
+    monthInput.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+
+    const aliceChip = Array.from(el.querySelectorAll<HTMLButtonElement>('.chip')).find(
+      (btn) => btn.textContent?.trim() === 'alice',
+    )!;
+    aliceChip.click();
+    await fixture.whenStable();
+
+    http.expectOne(summaryUrl('alice')).flush(summary);
+    http.expectOne(eventsUrl('alice')).flush({ events });
+    await fixture.whenStable();
+
+    expect(aliceChip.classList.contains('active')).toBe(true);
+    expect(el.querySelector('app-summary-cards')!.textContent).toContain('alice');
+  });
+
+  it('pagina eventos recentes usando next_token e trata erro ao carregar mais', async () => {
+    await searchFor('alice');
+    http.expectOne(summaryUrl('alice')).flush(summary);
+    http.expectOne(eventsUrl('alice')).flush({ events, next_token: 'cursor-1' });
+    await fixture.whenStable();
+
+    const loadMoreBtn = el.querySelector<HTMLButtonElement>('button.load-more')!;
+    expect(loadMoreBtn).not.toBeNull();
+
+    loadMoreBtn.click();
+    await fixture.whenStable();
+    expect(loadMoreBtn.disabled).toBe(true);
+
+    http
+      .expectOne(eventsUrl('alice', 'cursor-1'))
+      .flush({ errors: [{ message: 'falha temporária' }] }, { status: 500, statusText: 'Server Error' });
+    await fixture.whenStable();
+
+    expect(el.querySelector('app-recent-events [role="alert"]')?.textContent).toContain('falha temporária');
+
+    el.querySelector<HTMLButtonElement>('button.load-more')!.click();
+    await fixture.whenStable();
+    http.expectOne(eventsUrl('alice', 'cursor-1')).flush({ events: [secondPageEvent] });
+    await fixture.whenStable();
+
+    expect(el.querySelectorAll('app-recent-events tbody tr')).toHaveLength(2);
+    expect(el.querySelector('button.load-more')).toBeNull();
+  });
+
+  it('abre o formulário de registro e atualiza o dashboard após criar evento', async () => {
+    el.querySelector<HTMLButtonElement>('button.toggle-composer')!.click();
+    await fixture.whenStable();
+
+    const composer = el.querySelector('app-event-composer');
+    expect(composer).not.toBeNull();
+
+    const devInput = composer!.querySelector<HTMLInputElement>('input[name="new-developer"]')!;
+    devInput.value = 'alice';
+    devInput.dispatchEvent(new Event('input'));
+    const tsInput = composer!.querySelector<HTMLInputElement>('input[name="new-timestamp"]')!;
+    tsInput.value = '2026-12-12T10:00';
+    tsInput.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+
+    composer!.querySelector('form')!.dispatchEvent(new Event('submit'));
+    await fixture.whenStable();
+
+    const postReq = http.expectOne('/api/events');
+    expect(postReq.request.method).toBe('POST');
+    postReq.flush(
+      {
+        event_id: postReq.request.body.event_id,
+        developer_id: 'alice',
+        tool: 'copilot',
+        quantity: 10,
+        cost_usd: 0.1,
+        timestamp: '2026-12-12T13:00:00Z',
+      },
+      { status: 201, statusText: 'Created' },
+    );
+    await fixture.whenStable();
+
+    http.expectOne(summaryUrl('alice', '2026-12')).flush(summary);
+    http.expectOne(eventsUrl('alice')).flush({ events });
+    await fixture.whenStable();
+
+    expect(el.querySelector('app-summary-cards')).not.toBeNull();
   });
 
   it('trata 404 como estado vazio, não como erro', async () => {

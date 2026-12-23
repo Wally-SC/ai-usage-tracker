@@ -2,7 +2,18 @@
 
 export type Tool = 'devin' | 'copilot' | 'bedrock';
 
+export const TOOLS: readonly Tool[] = ['devin', 'copilot', 'bedrock'];
+
 export interface UsageEvent {
+  event_id: string;
+  developer_id: string;
+  tool: Tool;
+  quantity: number;
+  cost_usd: number;
+  timestamp: string;
+}
+
+export interface CreateEventRequest {
   event_id: string;
   developer_id: string;
   tool: Tool;

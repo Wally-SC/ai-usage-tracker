@@ -2,6 +2,11 @@ import { HttpErrorResponse } from '@angular/common/http';
 
 import { ApiErrorBody, MonthlySummary, UsageEvent } from './usage.models';
 
+export type LoadMoreState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'error'; message: string };
+
 // Um estado por vez: o tipo impede combinações sem sentido, como estar
 // carregando e com erro ao mesmo tempo.
 export type DashboardState =
@@ -9,27 +14,40 @@ export type DashboardState =
   | { status: 'loading' }
   | { status: 'empty'; developerId: string }
   | { status: 'error'; messages: string[] }
-  | { status: 'success'; summary: MonthlySummary; events: UsageEvent[] };
+  | {
+      status: 'success';
+      summary: MonthlySummary;
+      events: UsageEvent[];
+      nextToken?: string;
+      loadMore: LoadMoreState;
+    };
+
+export type SubmitEventState =
+  | { status: 'idle' }
+  | { status: 'submitting' }
+  | { status: 'success'; event: UsageEvent }
+  | { status: 'error'; messages: string[] };
 
 // stateFromError: 404 é "developer sem dados" (vazio), não falha. Para 400,
 // mostra as mensagens que a API devolveu.
 export function stateFromError(error: unknown, developerId: string): DashboardState {
-  if (!(error instanceof HttpErrorResponse)) {
-    return { status: 'error', messages: ['Erro inesperado.'] };
-  }
-  if (error.status === 404) {
+  if (error instanceof HttpErrorResponse && error.status === 404) {
     return { status: 'empty', developerId };
   }
+  return { status: 'error', messages: extractErrorMessages(error) };
+}
+
+export function extractErrorMessages(error: unknown): string[] {
+  if (!(error instanceof HttpErrorResponse)) {
+    return ['Erro inesperado.'];
+  }
   if (error.status === 0) {
-    return { status: 'error', messages: ['Não foi possível conectar à API.'] };
+    return ['Não foi possível conectar à API.'];
   }
   const apiMessages = isApiErrorBody(error.error)
     ? error.error.errors.map((e) => (e.field ? `${e.field}: ${e.message}` : e.message))
     : [];
-  return {
-    status: 'error',
-    messages: apiMessages.length > 0 ? apiMessages : [`A API respondeu com erro (${error.status}).`],
-  };
+  return apiMessages.length > 0 ? apiMessages : [`A API respondeu com erro (${error.status}).`];
 }
 
 function isApiErrorBody(body: unknown): body is ApiErrorBody {

@@ -1,6 +1,6 @@
 # AI Usage Tracker — case técnico
 
-Stack: Go 1.22 (net/http), Angular 17 standalone, DynamoDB via LocalStack, Docker Compose.
+Stack: Go 1.25 (net/http), Angular 22 standalone, DynamoDB via LocalStack, Docker Compose.
 Tudo sobe com `docker compose up`, sem passo manual.
 
 ## Regras de trabalho

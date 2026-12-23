@@ -204,29 +204,30 @@ Os timestamps são **relativos à data de execução** (de horas a 50 dias atrá
 
 ## Frontend
 
-Uma tela: campos de developer e mês, cards de resumo, tabela por ferramenta e os 10 últimos eventos. Cards e tabela respeitam o mês escolhido; os últimos eventos são de todos os meses, e a tela diz isso no título da tabela.
+Uma tela: campos de developer e mês (com atalhos rápidos para `alice`, `bruno` e `carla`), formulário colapsável para registrar novos eventos (`POST /events`), cards de resumo com média por evento, tabela por ferramenta com barra de participação e histórico de eventos paginado via `next_token`. Cards e tabela respeitam o mês escolhido; os últimos eventos são de todos os meses, e a tela diz isso no título da tabela.
 
 | Arquivo (`src/app/usage/`) | Papel |
 |---|---|
 | `usage.models.ts` | Interfaces que espelham o JSON da API, em snake_case |
 | `usage-api.ts` | Único ponto de HTTP, tipado (`@Service`, o singleton do Angular 22) |
-| `dashboard-state.ts` | O tipo do estado da tela e a tradução de erro HTTP para estado |
-| `usage-dashboard.*` | Container: formulário, estado e chamadas |
-| `summary-cards.ts`, `tool-table.ts`, `recent-events.ts` | Apresentação pura, recebem dados via `input()` |
-| `format.ts` | Formatação (`Intl`, pt-BR, USD), fora dos templates |
+| `dashboard-state.ts` | União discriminada dos estados da tela, paginação e registro de evento |
+| `usage-dashboard.*` | Container: filtros, atalhos rápidos, paginação e orquestração |
+| `event-composer.ts` | Formulário colapsável para envio de novos eventos (`POST /events`) |
+| `summary-cards.ts`, `tool-table.ts`, `recent-events.ts` | Apresentação pura, recebem dados via `input()`, com `ChangeDetectionStrategy.OnPush` |
+| `format.ts` | Formatação (`Intl`, pt-BR, USD, percentual), fora dos templates |
 
 Decisões:
-- **O estado é uma união discriminada**, não vários booleanos: `idle | loading | empty | error | success`. O template trata cada caso, e o TypeScript impede acessar `summary` fora do sucesso.
+- **O estado é uma união discriminada**, não vários booleanos: `idle | loading | empty | error | success` (com `loadMore` tipado dentro do sucesso e `SubmitEventState` no formulário de registro). O template trata cada caso, e o TypeScript impede acessar `summary` fora do sucesso.
 - **404 vira estado vazio** ("nenhum evento para X"). Os outros erros viram estado de erro; num 400, a tela mostra as mensagens que a API devolveu. Um mês sem uso de um developer conhecido mostra os cards zerados e a mensagem "Nenhum uso registrado neste mês".
 - **Resumo e eventos são buscados em paralelo** (`forkJoin`). Uma busca nova cancela a anterior, para uma resposta atrasada não sobrescrever a atual.
+- **Paginação real com `next_token`:** o botão "Carregar mais eventos" aparece quando a API devolve `next_token`, anexa novos itens sem duplicar e exibe erro inline se falhar.
 - **Sem CORS:** o frontend chama `/api/...` em caminho relativo. No Docker quem encaminha é o nginx; no `ng serve`, o `proxy.conf.json`.
-- **OnPush:** é o padrão no Angular 22, então não é declarado em cada componente (seguindo o guia oficial da versão).
-- **Testes (Vitest):** o service é testado com `HttpTestingController` (URL, parâmetros, propagação do 404). O componente é testado pelo que renderiza em cada estado: inicial, carregando, sucesso, vazio (404), erro (400) e mês sem uso.
+- **OnPush explícito** em todos os componentes (compatível com Angular 17+ e alinhado às regras da skill `angular-estados`).
+- **Testes (Vitest):** o service é testado com `HttpTestingController` (URL, parâmetros, `next_token`, `POST /events` e propagação do 404). Os componentes são testados pelo que renderizam em cada estado: inicial, carregando, sucesso, atalhos, paginação, registro de evento, vazio (404), erro (400) e mês sem uso.
 
 ## O que faltou / próximos passos
 
 - Um `developer_id` com `/` não funciona pelo nginx: o `proxy_pass` com URI repassa o caminho já decodificado, e o `%2F` vira `/`. A API direta (porta 8080) funciona. A correção seria restringir os caracteres de `developer_id` ou usar `rewrite` no nginx.
-- A tela não pagina os eventos recentes: mostra os 10 últimos, embora a API já ofereça `next_token`.
 - Sem especificação OpenAPI (diferencial opcional).
 
 ## Como a IA foi usada

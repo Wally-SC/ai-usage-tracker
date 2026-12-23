@@ -1,36 +1,78 @@
-<header>
-  <h1>AI Usage Tracker</h1>
-  <p class="subtitle">Consumo de ferramentas de IA por pessoa desenvolvedora</p>
+<header class="page-header">
+  <div>
+    <h1>AI Usage Tracker</h1>
+    <p class="subtitle">Consumo de ferramentas de IA por pessoa desenvolvedora</p>
+  </div>
+  <button
+    type="button"
+    class="toggle-composer"
+    [attr.aria-expanded]="showComposer()"
+    (click)="toggleComposer()"
+  >
+    {{ showComposer() ? 'Fechar registro' : '+ Registrar evento' }}
+  </button>
 </header>
 
-<form class="filters" (submit)="search($event)">
-  <label>
-    Developer
-    <input
-      name="developer"
-      type="text"
-      placeholder="ex.: alice"
-      autocomplete="off"
-      required
-      [value]="developerId()"
-      (input)="onDeveloperInput($event)"
-    />
-  </label>
-  <label>
-    Mês
-    <input name="month" type="month" required [value]="month()" (input)="onMonthInput($event)" />
-  </label>
-  <button type="submit" [disabled]="!canSearch()">Buscar</button>
-</form>
+@if (showComposer()) {
+  <app-event-composer
+    [defaultDeveloper]="developerId()"
+    (created)="onEventCreated($event)"
+    (closed)="toggleComposer()"
+  />
+}
+
+<div class="search-panel">
+  <form class="filters" (submit)="search($event)">
+    <label>
+      Developer
+      <input
+        name="developer"
+        type="text"
+        placeholder="ex.: alice"
+        autocomplete="off"
+        required
+        [value]="developerId()"
+        (input)="onDeveloperInput($event)"
+      />
+    </label>
+    <label>
+      Mês
+      <input name="month" type="month" required [value]="month()" (input)="onMonthInput($event)" />
+    </label>
+    <button type="submit" class="primary-btn" [disabled]="!canSearch()">Buscar</button>
+  </form>
+
+  <div class="quick-bar" aria-label="Atalhos de developers">
+    <span class="quick-label">Exemplos do seed:</span>
+    @for (dev of quickDevelopers; track dev) {
+      <button
+        type="button"
+        class="chip"
+        [class.active]="developerId().trim() === dev"
+        (click)="selectDeveloper(dev)"
+      >
+        {{ dev }}
+      </button>
+    }
+  </div>
+</div>
 
 <section class="result" aria-live="polite">
   @let current = state();
   @if (current.status === 'idle') {
-    <p class="muted">Informe um developer e um mês para ver o consumo.</p>
+    <div class="idle-card">
+      <p class="muted">Informe um developer e um mês ou selecione um dos exemplos acima para ver o consumo.</p>
+    </div>
   } @else if (current.status === 'loading') {
-    <p class="muted" role="status">Carregando…</p>
+    <div class="loading-card" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      <span>Carregando dados de consumo…</span>
+    </div>
   } @else if (current.status === 'empty') {
-    <p class="empty">Nenhum evento encontrado para <strong>{{ current.developerId }}</strong>.</p>
+    <div class="empty">
+      <strong>Nenhum evento encontrado para {{ current.developerId }}.</strong>
+      <p>Verifique o identificador ou registre o primeiro evento usando o botão acima.</p>
+    </div>
   } @else if (current.status === 'error') {
     <div class="error" role="alert">
       <strong>Não foi possível carregar os dados.</strong>
@@ -43,6 +85,11 @@
   } @else if (current.status === 'success') {
     <app-summary-cards [summary]="current.summary" />
     <app-tool-table [byTool]="current.summary.by_tool" />
-    <app-recent-events [events]="current.events" />
+    <app-recent-events
+      [events]="current.events"
+      [hasMore]="!!current.nextToken"
+      [loadMoreState]="current.loadMore"
+      (loadMore)="loadMoreEvents()"
+    />
   }
 </section>

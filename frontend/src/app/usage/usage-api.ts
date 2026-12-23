@@ -2,7 +2,7 @@ import { HttpClient } from '@angular/common/http';
 import { inject, Service } from '@angular/core';
 import { Observable } from 'rxjs';
 
-import { EventPage, MonthlySummary } from './usage.models';
+import { CreateEventRequest, EventPage, MonthlySummary, UsageEvent } from './usage.models';
 
 // Caminho relativo: no Docker o nginx encaminha /api para a API, e no
 // `ng serve` o proxy.conf.json faz o mesmo. Por isso não precisa de CORS.
@@ -18,9 +18,17 @@ export class UsageApi {
     });
   }
 
-  getRecentEvents(developerId: string, limit: number): Observable<EventPage> {
+  getRecentEvents(developerId: string, limit: number, nextToken?: string): Observable<EventPage> {
+    const params: Record<string, string | number> = nextToken
+      ? { limit, next_token: nextToken }
+      : { limit };
+
     return this.http.get<EventPage>(`${API_BASE}/developers/${encodeURIComponent(developerId)}/events`, {
-      params: { limit },
+      params,
     });
+  }
+
+  createEvent(payload: CreateEventRequest): Observable<UsageEvent> {
+    return this.http.post<UsageEvent>(`${API_BASE}/events`, payload);
   }
 }

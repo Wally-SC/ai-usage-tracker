@@ -4,7 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { firstValueFrom } from 'rxjs';
 
 import { UsageApi } from './usage-api';
-import { MonthlySummary } from './usage.models';
+import { CreateEventRequest, MonthlySummary, UsageEvent } from './usage.models';
 
 describe('UsageApi', () => {
   let api: UsageApi;
@@ -36,11 +36,34 @@ describe('UsageApi', () => {
     expect(await result).toEqual(summary);
   });
 
-  it('busca eventos recentes com limit', async () => {
-    const result = firstValueFrom(api.getRecentEvents('alice', 10));
-    http.expectOne('/api/developers/alice/events?limit=10').flush({ events: [] });
+  it('busca eventos recentes com limit e next_token quando informado', async () => {
+    const first = firstValueFrom(api.getRecentEvents('alice', 10));
+    http.expectOne('/api/developers/alice/events?limit=10').flush({ events: [], next_token: 'tok1' });
+    expect(await first).toEqual({ events: [], next_token: 'tok1' });
 
-    expect(await result).toEqual({ events: [] });
+    const second = firstValueFrom(api.getRecentEvents('alice', 10, 'tok1'));
+    http.expectOne('/api/developers/alice/events?limit=10&next_token=tok1').flush({ events: [] });
+    expect(await second).toEqual({ events: [] });
+  });
+
+  it('envia POST /events para registrar novo evento', async () => {
+    const payload: CreateEventRequest = {
+      event_id: '11111111-1111-4111-8111-111111111111',
+      developer_id: 'alice',
+      tool: 'copilot',
+      quantity: 15,
+      cost_usd: 0.25,
+      timestamp: '2026-12-10T09:00:00Z',
+    };
+    const created: UsageEvent = { ...payload };
+
+    const result = firstValueFrom(api.createEvent(payload));
+    const req = http.expectOne('/api/events');
+    expect(req.request.method).toBe('POST');
+    expect(req.request.body).toEqual(payload);
+    req.flush(created, { status: 201, statusText: 'Created' });
+
+    expect(await result).toEqual(created);
   });
 
   it('propaga o 404 como HttpErrorResponse para o componente decidir o estado', async () => {
