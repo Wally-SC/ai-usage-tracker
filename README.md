@@ -489,7 +489,7 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 
 ## 15. Uso de IA
 
-O desenvolvimento foi feito com apoio de IA (**Claude Code**), guiado por regras de projeto (`CLAUDE.md`), skills
+O desenvolvimento foi feito com apoio de IA (**Claude Code** e **Antigravity / Gemini**), guiado por regras de projeto (`CLAUDE.md`), skills
 (`.claude/skills/`) e um agente revisor (`.claude/agents/revisor.md`). Os prompts principais, as sugestões
 modificadas ou descartadas e os erros encontrados nas respostas da IA estão em
-**[docs/USO_DE_IA.md](docs/USO_DE_IA.md)**.
+**[docs/IA.md](docs/IA.md)**.
