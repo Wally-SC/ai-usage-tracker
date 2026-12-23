@@ -1,2 +1,4 @@
 # Scripts rodam em Linux (containers): forçar LF mesmo clonando no Windows.
 *.sh text eol=lf
+# Go: gofmt exige LF; sem isso o checkout no Windows (autocrlf) acusa todos os arquivos.
+*.go text eol=lf

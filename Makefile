@@ -1,4 +1,4 @@
-.PHONY: help up down reset logs seed test test-api test-front test-integration lint
+.PHONY: help up down reset logs seed test test-local test-api test-front test-integration lint
 
 help:            ## mostra os comandos disponíveis
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -18,7 +18,10 @@ logs:            ## acompanha os logs da API
 seed:            ## roda o seed de novo contra a API local
 	./scripts/seed.sh
 
-test: test-api test-front ## roda os testes do backend e do frontend
+test:            ## testes Go com -race no Docker (profile test), inclusive contra o LocalStack
+	docker compose --profile test run --rm tests
+
+test-local: test-api test-front ## testes com as ferramentas locais (Go e Node), sem Docker
 
 test-api:        ## verifica formatação, vet e testes Go com -race
 	cd api && test -z "$$(gofmt -l .)" && go vet ./... && go test -race ./...

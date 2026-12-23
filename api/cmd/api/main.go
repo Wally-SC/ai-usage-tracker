@@ -1,8 +1,11 @@
+// Composition root: lê a configuração, monta as dependências e cuida do ciclo
+// de vida do servidor HTTP.
 package main
 
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,47 +15,56 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 
+	"aiusage/internal/config"
 	"aiusage/internal/handler"
 	"aiusage/internal/repository"
 	"aiusage/internal/service"
 )
 
-const shutdownTimeout = 10 * time.Second
+const (
+	shutdownTimeout    = 10 * time.Second
+	healthcheckTimeout = 2 * time.Second
+)
 
 func main() {
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	if err := run(log); err != nil {
+	healthcheck := flag.Bool("healthcheck", false, "consulta GET /health desta API e sai com 0 (saudável) ou 1")
+	flag.Parse()
+
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error("api não iniciada", "error", err)
+		os.Exit(1)
+	}
+
+	// A imagem final é distroless, sem shell nem curl: o HEALTHCHECK do Docker
+	// chama o próprio binário com -healthcheck.
+	if *healthcheck {
+		os.Exit(runHealthcheck(cfg.Port))
+	}
+
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	if err := run(cfg, log); err != nil {
 		log.Error("api encerrada com erro", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger) error {
+func run(cfg config.Config, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	port := getenv("PORT", "8080")
-	table := getenv("TABLE_NAME", "ai_usage_events")
-	region := getenv("AWS_REGION", "us-east-1")
-	endpoint := os.Getenv("DYNAMODB_ENDPOINT") // vazio = endpoint real da AWS
-
-	awsCfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+	repo, err := newRepository(ctx, cfg)
 	if err != nil {
-		return fmt.Errorf("carregar config AWS: %w", err)
+		return err
 	}
-	client := dynamodb.NewFromConfig(awsCfg, func(o *dynamodb.Options) {
-		if endpoint != "" {
-			o.BaseEndpoint = aws.String(endpoint)
-		}
-	})
 
-	svc := service.New(repository.NewDynamo(client, table), time.Now)
+	svc := service.New(repo, time.Now)
 	srv := &http.Server{
-		Addr:              ":" + port,
-		Handler:           handler.New(svc, log),
+		Addr:              ":" + cfg.Port,
+		Handler:           handler.New(svc, log, cfg.CORSAllowedOrigin),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -61,7 +73,13 @@ func run(log *slog.Logger) error {
 
 	serveErr := make(chan error, 1)
 	go func() {
-		log.Info("api ouvindo", "addr", srv.Addr, "table", table, "region", region, "dynamodb_endpoint", endpoint)
+		log.Info("api ouvindo",
+			"addr", srv.Addr,
+			"storage_backend", cfg.StorageBackend,
+			"table", cfg.DynamoDBTable,
+			"dynamodb_endpoint", cfg.DynamoDBEndpoint,
+			"cors_allowed_origin", cfg.CORSAllowedOrigin,
+		)
 		serveErr <- srv.ListenAndServe()
 	}()
 
@@ -83,9 +101,34 @@ func run(log *slog.Logger) error {
 	return nil
 }
 
-func getenv(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+// newRepository escolhe a persistência. "memory" serve para rodar a API sem
+// LocalStack (demo, desenvolvimento): os dados somem ao reiniciar.
+func newRepository(ctx context.Context, cfg config.Config) (service.EventRepository, error) {
+	if cfg.StorageBackend == config.BackendMemory {
+		return repository.NewMemory(), nil
 	}
-	return fallback
+
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(cfg.AWSRegion))
+	if err != nil {
+		return nil, fmt.Errorf("carregar config AWS: %w", err)
+	}
+	client := dynamodb.NewFromConfig(awsCfg, func(o *dynamodb.Options) {
+		if cfg.DynamoDBEndpoint != "" {
+			o.BaseEndpoint = aws.String(cfg.DynamoDBEndpoint)
+		}
+	})
+	return repository.NewDynamo(client, cfg.DynamoDBTable), nil
+}
+
+func runHealthcheck(port string) int {
+	client := http.Client{Timeout: healthcheckTimeout}
+	resp, err := client.Get("http://127.0.0.1:" + port + "/health")
+	if err != nil {
+		return 1
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
 }

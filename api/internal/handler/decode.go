@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 
-	"aiusage/internal/service"
+	"aiusage/internal/domain"
 )
 
 var (
@@ -22,20 +22,20 @@ var (
 //
 // O erro devolvido é de formato do body (não é objeto, sobra conteúdo,
 // excede o tamanho). Erros por campo vão em EventInput.TypeErrors.
-func decodeEventInput(body io.Reader) (service.EventInput, error) {
+func decodeEventInput(body io.Reader) (domain.EventInput, error) {
 	dec := json.NewDecoder(body)
 	var raw map[string]json.RawMessage
 	if err := dec.Decode(&raw); err != nil {
-		return service.EventInput{}, bodyError(err, errInvalidJSON)
+		return domain.EventInput{}, bodyError(err, errInvalidJSON)
 	}
 	if raw == nil { // body "null"
-		return service.EventInput{}, errInvalidJSON
+		return domain.EventInput{}, errInvalidJSON
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return service.EventInput{}, bodyError(err, errTrailingData)
+		return domain.EventInput{}, bodyError(err, errTrailingData)
 	}
 
-	var in service.EventInput
+	var in domain.EventInput
 	decodeField(raw, "event_id", &in.EventID, &in.TypeErrors)
 	decodeField(raw, "developer_id", &in.DeveloperID, &in.TypeErrors)
 	decodeField(raw, "tool", &in.Tool, &in.TypeErrors)
@@ -47,14 +47,14 @@ func decodeEventInput(body io.Reader) (service.EventInput, error) {
 
 // decodeField só escreve em dst se o valor tem o tipo certo. JSON null deixa
 // dst no valor zero: ponteiro nil para números, ou seja, "ausente".
-func decodeField[T any](raw map[string]json.RawMessage, name string, dst *T, errs *[]service.FieldError) {
+func decodeField[T any](raw map[string]json.RawMessage, name string, dst *T, errs *[]domain.FieldError) {
 	value, ok := raw[name]
 	if !ok {
 		return
 	}
 	var decoded T
 	if err := json.Unmarshal(value, &decoded); err != nil {
-		*errs = append(*errs, service.FieldError{Field: name, Message: "tipo inválido"})
+		*errs = append(*errs, domain.FieldError{Field: name, Message: "tipo inválido"})
 		return
 	}
 	*dst = decoded

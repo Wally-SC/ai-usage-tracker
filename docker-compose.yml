@@ -5,35 +5,41 @@ services:
       - "4566:4566"
     environment:
       SERVICES: dynamodb
-      TABLE_NAME: ai_usage_events
+      DYNAMODB_TABLE: ai-usage-events
     volumes:
-      - ./infra/localstack/init-dynamodb.sh:/etc/localstack/init/ready.d/init-dynamodb.sh:ro
-    # Saudável só quando a tabela existe: a API não sobe antes disso.
+      - ./infra/localstack/init-aws.sh:/etc/localstack/init/ready.d/init-aws.sh:ro
+    # Saudável só quando a tabela existe de fato: a API não sobe antes disso.
     healthcheck:
-      test: ["CMD-SHELL", "awslocal dynamodb describe-table --table-name $$TABLE_NAME >/dev/null"]
+      test: ["CMD-SHELL", "awslocal dynamodb describe-table --table-name $$DYNAMODB_TABLE >/dev/null"]
       interval: 3s
       timeout: 5s
       retries: 30
       start_period: 5s
 
   api:
-    build: ./api
+    build:
+      context: ./api
+      target: runtime
     ports:
       - "8080:8080"
-    environment:
+    environment: &api-env
       PORT: "8080"
-      TABLE_NAME: ai_usage_events
-      AWS_REGION: us-east-1
+      STORAGE_BACKEND: dynamodb
+      DYNAMODB_TABLE: ai-usage-events
       DYNAMODB_ENDPOINT: http://localstack:4566
+      AWS_REGION: us-east-1
       # Credenciais falsas: o LocalStack aceita qualquer valor.
       AWS_ACCESS_KEY_ID: test
       AWS_SECRET_ACCESS_KEY: test
+      LOG_LEVEL: info
+      # O navegador abre o frontend em :4200 e chama a API em :8080.
+      CORS_ALLOWED_ORIGIN: http://localhost:4200
     depends_on:
       localstack:
         condition: service_healthy
+    # O HEALTHCHECK vem do Dockerfile (/api -healthcheck -> GET /health).
 
-  # Roda o seed uma vez e sai. O script espera o /health da API antes de
-  # enviar; rodar de novo só gera 409 (event_id fixos), sem duplicar dados.
+  # Roda o seed uma vez e sai. Rodar de novo só gera 409 (event_id fixos).
   seed:
     image: curlimages/curl:8.17.0
     environment:
@@ -42,7 +48,8 @@ services:
       - ./scripts/seed.sh:/seed.sh:ro
     entrypoint: ["sh", "/seed.sh"]
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     restart: "no"
 
   frontend:
@@ -50,4 +57,19 @@ services:
     ports:
       - "4200:80"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+
+  # Fora do "docker compose up" padrão:
+  #   docker compose --profile test run --rm tests
+  # Roda go test -race, incluindo o contrato contra o DynamoDB do LocalStack.
+  tests:
+    profiles: ["test"]
+    build:
+      context: ./api
+      target: test
+    environment:
+      <<: *api-env
+    depends_on:
+      localstack:
+        condition: service_healthy

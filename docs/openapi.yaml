@@ -5,11 +5,12 @@ info:
   description: >
     API para registro de consumo de ferramentas de IA (Devin, GitHub Copilot e Amazon Bedrock)
     por pessoa desenvolvedora, com listagem paginada e resumo mensal em UTC.
+    Toda resposta traz o header X-Request-ID (gerado pela API ou reaproveitado do cliente).
+    O navegador acessa a API direto; o CORS libera só a origem CORS_ALLOWED_ORIGIN
+    (padrão http://localhost:4200).
 servers:
   - url: http://localhost:8080
     description: API Go local / Docker Compose
-  - url: http://localhost:4200/api
-    description: Proxy reverso via nginx do frontend
 
 paths:
   /events:
@@ -27,7 +28,7 @@ paths:
               $ref: '#/components/schemas/EventInput'
             example:
               event_id: 8f14e45f-ceea-4c6a-a1b2-3d4e5f6a7b8c
-              developer_id: alice
+              developer_id: dev-123
               tool: devin
               quantity: 2.5
               cost_usd: 5.62
@@ -97,7 +98,7 @@ paths:
           description: Identificador da pessoa desenvolvedora (espaços nas pontas são aparados)
           schema:
             type: string
-            example: alice
+            example: dev-123
         - name: limit
           in: query
           required: false
@@ -163,7 +164,7 @@ paths:
           description: Identificador da pessoa desenvolvedora
           schema:
             type: string
-            example: alice
+            example: dev-123
         - name: month
           in: query
           required: false

@@ -1,7 +1,8 @@
-package service
+package domain
 
 import (
 	"errors"
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -23,7 +24,7 @@ type Event struct {
 	DeveloperID string    `json:"developer_id"`
 	Tool        Tool      `json:"tool"`
 	Quantity    float64   `json:"quantity"`
-	CostUSD     float64   `json:"cost_usd"`
+	CostUSD     MicroUSD  `json:"cost_usd"`
 	Timestamp   time.Time `json:"timestamp"`
 }
 
@@ -66,7 +67,8 @@ func (e *ValidationError) Error() string {
 	return "entrada inválida: " + strings.Join(parts, "; ")
 }
 
-func invalid(field, message string) *ValidationError {
+// Invalid monta um ValidationError de um campo só.
+func Invalid(field, message string) *ValidationError {
 	return &ValidationError{Errors: []FieldError{{Field: field, Message: message}}}
 }
 
@@ -99,12 +101,14 @@ func ValidateEvent(in EventInput, now time.Time) (Event, []FieldError) {
 		add("developer_id", "é obrigatório")
 	}
 	if !isKnownTool(e.Tool) {
-		add("tool", "deve ser devin, copilot ou bedrock")
+		add("tool", "deve ser um de: devin, copilot, bedrock")
 	}
 
 	switch {
 	case in.Quantity == nil:
 		add("quantity", "é obrigatório")
+	case isNotFinite(*in.Quantity):
+		add("quantity", "deve ser um número finito")
 	case *in.Quantity <= 0:
 		add("quantity", "deve ser maior que 0")
 	default:
@@ -114,10 +118,14 @@ func ValidateEvent(in EventInput, now time.Time) (Event, []FieldError) {
 	switch {
 	case in.CostUSD == nil:
 		add("cost_usd", "é obrigatório")
+	case isNotFinite(*in.CostUSD):
+		add("cost_usd", "deve ser um número finito")
 	case *in.CostUSD < 0:
 		add("cost_usd", "não pode ser negativo")
+	case *in.CostUSD > MaxCostUSD:
+		add("cost_usd", "deve ser no máximo 1000000000")
 	default:
-		e.CostUSD = *in.CostUSD
+		e.CostUSD = MicroUSDFromFloat(*in.CostUSD)
 	}
 
 	ts, err := time.Parse(time.RFC3339, in.Timestamp)
@@ -133,6 +141,13 @@ func ValidateEvent(in EventInput, now time.Time) (Event, []FieldError) {
 	}
 
 	return e, errs
+}
+
+// isNotFinite pega NaN e ±Inf. O JSON não representa esses valores, mas quem
+// chama ValidateEvent direto em Go pode passá-los, e NaN escaparia das
+// comparações (NaN <= 0 é falso).
+func isNotFinite(v float64) bool {
+	return math.IsNaN(v) || math.IsInf(v, 0)
 }
 
 func isKnownTool(t Tool) bool {

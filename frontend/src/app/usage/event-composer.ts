@@ -35,7 +35,7 @@ import { Tool, TOOLS, UsageEvent } from './usage.models';
           <input
             name="new-developer"
             type="text"
-            placeholder="ex.: alice"
+            placeholder="ex.: dev-123"
             autocomplete="off"
             required
             [value]="developerId()"

@@ -66,18 +66,18 @@ jobs:
           code=$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq seed)")
           echo "seed terminou com código $code"
           test "$code" = "0"
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: api/go.mod
-          cache-dependency-path: api/go.sum
-      - name: contrato do repositório contra o DynamoDB do LocalStack
-        working-directory: api
-        env:
-          DYNAMODB_ENDPOINT: http://localhost:4566
-        run: go test -count=1 -run TestDynamoContract -v ./internal/repository/
-      - name: health e resumo pelo nginx do frontend
+      - name: testes com -race no container (profile test), contra o LocalStack
+        run: docker compose --profile test run --rm tests
+      - name: API, CORS e frontend
         run: |
-          curl -fsS http://localhost:4200/api/health
-          curl -fsS http://localhost:4200/api/developers/alice/events?limit=1
+          curl -fsS http://localhost:8080/health
+          curl -fsS "http://localhost:8080/developers/dev-123/events?limit=1"
+          curl -fsS "http://localhost:8080/developers/dev-123/summary"
+          # CORS: a origem do frontend é liberada; qualquer outra, não.
+          curl -fsS -D - -o /dev/null -H "Origin: http://localhost:4200" http://localhost:8080/health \
+            | grep -i "^access-control-allow-origin: http://localhost:4200"
+          ! curl -fsS -D - -o /dev/null -H "Origin: https://outro.example" http://localhost:8080/health \
+            | grep -i "^access-control-allow-origin"
+          curl -fsS -o /dev/null http://localhost:4200/
       - if: failure()
         run: docker compose logs

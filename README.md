@@ -6,14 +6,14 @@ Sistema que **recebe eventos de consumo** de Devin, GitHub Copilot e Amazon Bedr
 e mostra, numa tela Angular, **quanto cada pessoa desenvolvedora consumiu no mês**.
 
 > **Em uma frase:** uma API Go em três camadas (handler → service → repository) grava cada evento numa tabela
-> DynamoDB cuja chave `DEV#<developer>` / `<timestamp>#<event_id>` atende **todas** as consultas com `Query` (sem
+> DynamoDB cuja chave `DEV#<developer>` / `TS#<timestamp>#<event_id>` atende **todas** as consultas com `Query` (sem
 > `Scan`). Uma transação com item-trava garante que o mesmo `event_id` nunca é contado duas vezes.
 
 | Componente | Tecnologia | Porta |
 |---|---|---|
 | API | Go 1.25, `net/http` da biblioteca padrão | 8080 |
 | Banco | DynamoDB no LocalStack 3.8 | 4566 |
-| Frontend | Angular 22 (standalone, signals), servido por nginx | 4200 |
+| Frontend | Angular 22 (standalone, signals), servido por nginx; chama a API direto (CORS) | 4200 |
 
 ---
 
@@ -45,27 +45,31 @@ Pré-requisito: Docker com Compose v2.
 docker compose up --build
 ```
 
-Depois abra **http://localhost:4200** e escolha `alice`, `bruno` ou `carla` nos atalhos. **Não há passo manual:**
+Depois abra **http://localhost:4200** e escolha `dev-123`, `dev-456` ou `dev-789` nos atalhos. **Não há passo manual:**
 
 | Ordem | Serviço | O que faz |
 |:-:|---|---|
-| 1 | `localstack` | Sobe o DynamoDB local. `infra/localstack/init-dynamodb.sh` cria a tabela (idempotente). O healthcheck só fica verde quando a tabela existe |
-| 2 | `api` | Sobe só depois do LocalStack saudável (`depends_on: service_healthy`) |
+| 1 | `localstack` | Sobe o DynamoDB local. `infra/localstack/init-aws.sh` cria a tabela `ai-usage-events` (idempotente). O healthcheck só fica verde quando a tabela existe |
+| 2 | `api` | Sobe só depois do LocalStack saudável (`depends_on: service_healthy`). Fica saudável pelo próprio `HEALTHCHECK` da imagem (`/api -healthcheck`, que faz GET em `/health`) |
 | 3 | `seed` | Espera o `/health` da API, envia os eventos de exemplo e encerra |
-| 4 | `frontend` | nginx serve o Angular e encaminha `/api/*` para a API |
+| 4 | `frontend` | Sobe quando a API está saudável. O nginx serve o Angular; o navegador chama a API direto em `:8080` (CORS) |
 
 Verificado subindo do zero (`docker compose down -v && docker compose up --build`), e o CI faz o mesmo a cada push.
 
 ### Testes
 
 ```bash
+# Go com -race, no Docker (não precisa de Go nem gcc na máquina), incluindo o
+# contrato do repositório contra o DynamoDB do LocalStack:
+docker compose --profile test run --rm tests
+
+# Ou com as ferramentas locais:
 cd api && go vet ./... && go test ./...      # backend: sem Docker, rápido
 cd frontend && npx ng test                   # frontend (Vitest)
-
-# Integração: o mesmo contrato do repositório contra o DynamoDB do LocalStack
-docker compose up -d localstack
-cd api && DYNAMODB_ENDPOINT=http://localhost:4566 go test -run TestDynamoContract ./internal/repository/
 ```
+
+No Windows sem gcc, o `go test -race` local não compila (o detector de corrida precisa de CGO); por isso o
+serviço `tests` (profile `test`, fora do `docker compose up` padrão) é o caminho para o `-race`.
 
 ### Atalhos (Makefile)
 
@@ -74,7 +78,8 @@ cd api && DYNAMODB_ENDPOINT=http://localhost:4566 go test -run TestDynamoContrac
 | `make help` | Lista os comandos disponíveis |
 | `make up` | Sobe tudo (`docker compose up --build`) |
 | `make reset` | Derruba e apaga os dados, para subir do zero |
-| `make test` | `gofmt`, `go vet`, `go test -race` e `ng test` |
+| `make test` | Go com `-race` no Docker (profile `test`), inclusive o contrato contra o LocalStack |
+| `make test-local` | `gofmt`, `go vet`, `go test -race` e `ng test` com as ferramentas locais |
 | `make test-integration` | Roda o contrato do DynamoDB contra o LocalStack (`:4566`) |
 | `make lint` | Verifica `gofmt`, `go vet` e build de produção do frontend |
 | `make seed` | Roda o seed de novo contra a API local |
@@ -84,7 +89,7 @@ cd api && DYNAMODB_ENDPOINT=http://localhost:4566 go test -run TestDynamoContrac
 
 ```bash
 docker compose up localstack api seed   # backend
-cd frontend && npm start                # http://localhost:4200, com proxy /api -> :8080
+cd frontend && npm start                # http://localhost:4200, chamando a API em :8080 (CORS)
 ```
 
 ### Variáveis de ambiente (API)
@@ -92,9 +97,14 @@ cd frontend && npm start                # http://localhost:4200, com proxy /api 
 | Variável | Padrão | Descrição |
 |---|---|---|
 | `PORT` | `8080` | Porta HTTP |
-| `TABLE_NAME` | `ai_usage_events` | Tabela do DynamoDB |
+| `DYNAMODB_TABLE` | `ai-usage-events` | Tabela do DynamoDB |
 | `AWS_REGION` | `us-east-1` | Região do client |
 | `DYNAMODB_ENDPOINT` | *(vazio)* | Endpoint customizado. Vazio usa a AWS real; no compose aponta para o LocalStack |
+| `STORAGE_BACKEND` | `dynamodb` | `dynamodb` ou `memory` (sem LocalStack; os dados somem ao reiniciar) |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` ou `error` |
+| `CORS_ALLOWED_ORIGIN` | `http://localhost:4200` | Única origem liberada para o navegador. `*` é recusado |
+
+O pacote `internal/config` valida tudo no startup: com qualquer valor inválido a API não sobe, e a mensagem lista **todos** os problemas de uma vez.
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | No compose são `test`/`test` (o LocalStack aceita qualquer valor) |
 
 ### CI (GitHub Actions)
@@ -104,7 +114,7 @@ cd frontend && npm start                # http://localhost:4200, com proxy /api 
 | `api` | `gofmt` (falha se algo não estiver formatado), `go vet`, `go test -race` |
 | `openapi` | Valida YAML e presença das 4 rotas em `docs/openapi.yaml` |
 | `frontend` | `npm ci`, `ng test`, `ng build` |
-| `smoke` | `docker compose up` de verdade, espera o seed terminar com código 0, roda o **teste de contrato contra o LocalStack** e consulta `/health` e a listagem **pelo nginx** |
+| `smoke` | `docker compose up` de verdade, espera o seed terminar com código 0, roda os testes com `-race` no container (profile `test`, incluindo o **contrato contra o LocalStack**) e confere `/health`, listagem, resumo e o **CORS** (origem do frontend liberada, outra origem não) |
 
 ---
 
@@ -161,7 +171,7 @@ Todo erro tem o mesmo formato, incluindo rota inexistente (404) e método errado
 ```bash
 curl -X POST localhost:8080/events -d '{
   "event_id": "11111111-1111-4111-8111-111111111111",
-  "developer_id": "alice",
+  "developer_id": "dev-123",
   "tool": "copilot",
   "quantity": 10,
   "cost_usd": 0.1,
@@ -190,7 +200,7 @@ com `field: "body"`.
 Do mais recente para o mais antigo. `limit` tem padrão 20 e aceita de 1 a 100. Fora disso, responde 400.
 
 ```json
-{"items":[{"event_id":"…","developer_id":"alice","tool":"bedrock","quantity":1500,"cost_usd":0.2,
+{"items":[{"event_id":"…","developer_id":"dev-123","tool":"bedrock","quantity":1500,"cost_usd":0.2,
            "timestamp":"2026-12-11T09:00:00Z"}],
  "next_token":"MjAyNi0xMi0xMFQwOTow…"}
 ```
@@ -203,7 +213,7 @@ O `next_token` só aparece quando existe mesmo outra página (ver §5.4). Erros 
 Sem `month`, usa o mês corrente (UTC). Como o resumo é calculado: §6.
 
 ```json
-{"developer_id":"alice","month":"2026-12","total_cost_usd":0.3,"total_events":2,
+{"developer_id":"dev-123","month":"2026-12","total_cost_usd":0.3,"total_events":2,
  "by_tool":{"bedrock":{"events":1,"quantity":1500,"cost_usd":0.2},
             "copilot":{"events":1,"quantity":10,"cost_usd":0.1},
             "devin":{"events":0,"quantity":0,"cost_usd":0}},
@@ -224,12 +234,12 @@ contrário. Ele consulta o banco de verdade, não responde 200 fixo.
 
 ```mermaid
 flowchart LR
-    C["Navegador<br/>Angular :4200"] -->|/api/*| N["nginx<br/>proxy reverso"]
+    C["Navegador<br/>Angular servido pelo nginx :4200"] -->|"HTTP + CORS"| H
     S["curl / seed.sh"] --> H
-    N --> H
     subgraph API ["API Go :8080"]
-        H["handler<br/>HTTP ↔ JSON, status"] --> SV["service<br/>validação, resumo,<br/>erros de domínio"]
-        SV --> R{{"Repository<br/>(interface no service)"}}
+        H["handler<br/>request_id, CORS, HTTP ↔ JSON"] --> SV["service<br/>casos de uso"]
+        SV --> D["domain<br/>validação, micro-USD,<br/>resumo, erros"]
+        SV --> R{{"EventRepository<br/>(porta no service)"}}
         R -.implementa.-> DY["repository.Dynamo"]
         R -.implementa.-> ME["repository.Memory<br/>(testes)"]
     end
@@ -238,22 +248,25 @@ flowchart LR
 
 ```
 api/
-├── cmd/api/main.go              # Config por env, injeção de dependências, graceful shutdown
+├── cmd/api/main.go              # Composition root: config, backend, graceful shutdown, -healthcheck
 └── internal/
-    ├── handler/
-    │   ├── handler.go           # Rotas, erro de domínio -> status HTTP, 404/405 em JSON, logs
-    │   └── decode.go            # Body campo a campo (um erro por campo com tipo errado)
-    ├── service/
+    ├── config/config.go         # Variáveis de ambiente validadas no startup (acumula os erros)
+    ├── domain/                  # Puro: sem I/O nem time.Now
     │   ├── event.go             # Tipos, ValidateEvent (acumula todos os erros), erros sentinela
-    │   ├── summary.go           # Summarize: função pura do cálculo do resumo
-    │   └── service.go           # Casos de uso + interface Repository
+    │   ├── money.go             # MicroUSD (int64): custos exatos, JSON em dólares
+    │   └── summary.go           # Summarize: função pura do cálculo do resumo
+    ├── service/service.go       # Porta EventRepository + casos de uso + relógio injetável
+    ├── handler/
+    │   ├── handler.go           # Rotas, erro de domínio -> status HTTP, 404/405 em JSON
+    │   ├── middleware.go        # request_id, log JSON por requisição, CORS restrito
+    │   └── decode.go            # Body campo a campo (um erro por campo com tipo errado)
     └── repository/
         ├── keys.go              # Formato das chaves pk/sk (compartilhado)
         ├── dynamo.go            # Implementação DynamoDB (Query, TransactWriteItems)
         ├── memory.go            # Implementação em memória, mesma semântica
         └── contract_test.go     # Um contrato, rodado contra as duas implementações
 frontend/src/app/usage/          # Ver §7
-infra/localstack/init-dynamodb.sh
+infra/localstack/init-aws.sh
 scripts/seed.sh
 ```
 
@@ -269,10 +282,12 @@ scripts/seed.sh
 | Relógio injetado (`service.New(repo, time.Now)`) | Os testes fixam "agora" para "timestamp no futuro" e "mês corrente" serem determinísticos |
 | `net/http` da biblioteca padrão | Desde o Go 1.22 o `ServeMux` tem método e path params (`GET /developers/{id}/events`); um framework não traria ganho aqui |
 
-Não-funcionais: **logs JSON** (`log/slog`) com método, rota, status e duração. Erros 500 saem completos no log
-e genéricos para o cliente. Há **graceful shutdown**: no SIGTERM o servidor para de aceitar conexões e espera
+Não-funcionais: **logs JSON** (`log/slog`, nível por `LOG_LEVEL`) com `request_id`, método, rota, status e duração.
+O `request_id` vem do header `X-Request-ID` do cliente (se for válido) ou é gerado, e volta no header da resposta.
+Erros 500 saem completos no log e, para o cliente, só uma mensagem genérica com o `request_id` (nunca o erro do
+AWS SDK). Há **graceful shutdown**: no SIGTERM o servidor para de aceitar conexões e espera
 as requisições em andamento por até 10 s. O **Docker é multi-stage**, com binário estático sobre
-`distroless/static:nonroot`.
+`distroless/static`, rodando como usuário `10001`, com `HEALTHCHECK` que chama o próprio binário (`/api -healthcheck`), já que a imagem não tem shell nem curl. O Dockerfile tem também o target `test` (Go com gcc, para o `-race`).
 
 ---
 
@@ -280,15 +295,16 @@ as requisições em andamento por até 10 s. O **Docker é multi-stage**, com bi
 
 ### 5.1 Chaves
 
-Uma tabela `ai_usage_events`, chaves genéricas `pk` (partition) e `sk` (sort), `PAY_PER_REQUEST`.
+Uma tabela `ai-usage-events` (single-table), chaves genéricas `PK` (partition) e `SK` (sort), `PAY_PER_REQUEST`.
 
-| Item | `pk` | `sk` | Para quê |
+| Item | `PK` | `SK` | Para quê |
 |---|---|---|---|
-| Evento | `DEV#<developer_id>` | `<timestamp UTC>#<event_id>` | Todas as consultas |
-| Trava de idempotência | `EVENT#<event_id>` | `EVENT#<event_id>` | Garantir `event_id` único na tabela inteira |
+| Evento | `DEV#<developer_id>` | `TS#<timestamp UTC>#<event_id>` | Todas as consultas |
 
-> **Decisão:** o timestamp no `sk` tem **largura fixa** (`2026-12-10T09:00:00.000000000Z`): sempre UTC e sempre
-> 9 casas de nanossegundo. Assim a ordem alfabética do `sk` **é** a ordem cronológica. Com o RFC 3339 comum, que
+Atributos do evento: `event_id`, `developer_id`, `tool`, `quantity`, `cost_micro_usd` (inteiro) e `timestamp` (UTC, RFC 3339).
+
+> **Decisão:** o timestamp no `SK` tem **largura fixa** (`2026-12-10T09:00:00.000000000Z`): sempre UTC e sempre
+> 9 casas de nanossegundo. Assim a ordem alfabética do `SK` **é** a ordem cronológica. Com o RFC 3339 comum, que
 > corta zeros, `…05Z` ficaria depois de `…05.5Z`. O `event_id` no final evita colisão de dois eventos no mesmo
 > instante.
 
@@ -296,22 +312,22 @@ Uma tabela `ai_usage_events`, chaves genéricas `pk` (partition) e `sk` (sort), 
 
 | Consulta | Operação |
 |---|---|
-| Gravar evento (409 se repetido) | `TransactWriteItems` com dois `Put`, ambos com `attribute_not_exists(pk)` |
-| Eventos de um developer, mais recente primeiro | `Query pk = DEV#alice`, `ScanIndexForward=false`, `Limit = limit + 1` |
-| Eventos de um developer num mês (resumo) | `Query pk = DEV#alice AND begins_with(sk, "2026-12")`, paginando até o fim |
-| Developer existe? (404 do resumo) | `Query pk = DEV#alice`, `Limit = 2` |
+| Gravar evento (409 se repetido) | `TransactWriteItems` com dois `Put`, ambos com `attribute_not_exists(PK)` |
+| Eventos de um developer, mais recente primeiro | `Query PK = DEV#dev-123 AND begins_with(SK, "TS#")`, `ScanIndexForward=false`, `Limit = limit + 1` |
+| Eventos de um developer num mês (resumo) | `Query PK = DEV#dev-123 AND begins_with(SK, "TS#2026-12-")`, paginando até o fim |
+| Developer existe? (404 do resumo) | `Query PK = DEV#dev-123 AND begins_with(SK, "TS#")`, `Limit = 2` |
 
 ### 5.3 Idempotência: por que um item-trava
 
 A chave do evento contém developer e timestamp. Um `attribute_not_exists` só no item do evento **não** pega o
-mesmo `event_id` reenviado com outro timestamp ou outro developer. O item `EVENT#<id>` torna o `event_id` único
+mesmo `event_id` reenviado com outro timestamp ou outro developer. O item `EVT#<id>` / `META` torna o `event_id` único
 na tabela, e a transação garante **tudo ou nada**: se a trava já existe, o evento também não é gravado e o
 resumo não conta duas vezes. A detecção lê `TransactionCanceledException.CancellationReasons` procurando
 `ConditionalCheckFailed`.
 
 ### 5.4 Paginação
 
-O `next_token` é o `sk` do último item devolvido, em base64url. O `pk` **não** vai no token: ele é refeito a
+O `next_token` é o `SK` do último item devolvido, em base64url. O `PK` **não** vai no token: ele é refeito a
 partir do `{id}` da URL, então um token não serve para ler outro developer. Um token forjado é rejeitado com 400
 antes de chegar ao banco.
 
@@ -324,7 +340,7 @@ outra página. O teste de contrato cobre esse caso e falha com o código antigo 
 | Alternativa | Por que não |
 |---|---|
 | `pk = developer_id`, `sk = event_id` + GSI por timestamp | Índice extra: dobra o custo de escrita e a leitura no GSI é eventualmente consistente, para algo que a sort key composta já resolve |
-| Partição por mês (`DEV#alice#2026-12`) | Resumo mais barato, mas "eventos mais recentes" passaria a atravessar várias partições |
+| Partição por mês (`DEV#dev-123#2026-12`) | Resumo mais barato, mas "eventos mais recentes" passaria a atravessar várias partições |
 | Contadores pré-agregados por mês | Resumo O(1), mas cada escrita teria de atualizar contadores, com mais risco de inconsistência. É a evolução se o volume por developer crescer (§13) |
 
 ---
@@ -335,7 +351,7 @@ outra página. O teste de contrato cobre esse caso e falha com o código antigo 
 2. **Busca** os eventos do mês com `begins_with(sk, "2026-12")`, seguindo `LastEvaluatedKey` até o fim, já que
    uma `Query` devolve no máximo 1 MB por chamada.
 3. **Soma** numa função pura (`service.Summarize`): contagem, quantidade e custo **por ferramenta**; no total, só contagem e custo. A quantidade nunca é somada entre ferramentas, porque as unidades são diferentes (ACUs, requisições, tokens).
-4. **Arredonda** quantidade e custo em 6 casas, para o resumo não mostrar `0.30000000000000004` (0.1 + 0.2 em float).
+4. **Soma custos em micro-USD** (`int64`, 1 USD = 1.000.000): a soma é exata, sem o `0.30000000000000004` do float. A conversão usa `math.Round(cost * 1e6)` (truncar faria 28.13 virar 28129999). No JSON o custo continua em dólares (`28.13`). A quantidade, que pode ser fracionária, é arredondada em 6 casas.
 5. **Responde** sempre as três chaves em `by_tool` (`devin`, `copilot`, `bedrock`), mesmo zeradas, para o contrato ser estável, e `last_activity` com o evento mais recente do mês em UTC (`null` no mês vazio).
 
 | Situação | Resposta |
@@ -349,7 +365,7 @@ outra página. O teste de contrato cobre esse caso e falha com o código antigo 
 ## 7. Frontend
 
 Uma tela com:
-- campos de developer e mês, com atalhos para `alice`, `bruno` e `carla`;
+- campos de developer e mês, com atalhos para `dev-123`, `dev-456` e `dev-789`;
 - formulário recolhível para registrar eventos (`POST /events`);
 - cards de custo total (com média por evento), eventos e última atividade do mês;
 - quantidades sempre com a unidade da ferramenta (`ACUs`, `requisições`, `tokens`);
@@ -372,7 +388,7 @@ Uma tela com:
 | **404 → estado vazio**, demais erros → estado de erro | Developer sem dados não é falha. Num 400, a tela mostra as mensagens que a API devolveu |
 | Resumo e eventos em paralelo (`forkJoin`) | Uma busca nova cancela a anterior, para uma resposta atrasada não sobrescrever a atual |
 | "Carregar mais" com `next_token` | Anexa a próxima página sem duplicar; se falhar, mostra o erro na própria lista sem perder o que já carregou |
-| **Proxy, não CORS** | O frontend chama `/api/...` em caminho relativo. No Docker quem encaminha é o nginx; no `ng serve`, o `proxy.conf.json`. A API não precisa conhecer a origem do frontend |
+| **CORS restrito, não proxy** | O frontend chama a API em `http://localhost:8080` (token `API_BASE_URL`, trocável no `app.config.ts`). A API libera só a origem `CORS_ALLOWED_ORIGIN` e responde o preflight `OPTIONS`; `*` é recusado no startup. A alternativa seria o nginx fazer proxy de `/api` (uma origem só, sem CORS): ficou de fora para a API ser consumível direto, como pedido |
 | Cards e tabela seguem o mês; o histórico é de todos os meses | O título da tabela diz "(todos os meses)" para não confundir |
 | `ChangeDetectionStrategy.OnPush` explícito | Já é o padrão no Angular 22; declarado mesmo assim para seguir a regra do projeto e funcionar igual em versões anteriores |
 
@@ -399,9 +415,10 @@ continua correto.
 
 | Camada | Arquivo | O que prova |
 |---|---|---|
-| Validação | `service/event_test.go` | Cada regra isolada, limites (custo 0 válido, timestamp exatamente "agora" válido), **acúmulo dos 6 erros** e normalização (UUID minúsculo, UTC, trim) |
-| Resumo | `service/summary_test.go` | Totais e quebra por ferramenta, 0.1 + 0.2 = 0.3, `last_activity` em UTC, e o contrato JSON: `by_tool` objeto com as 3 chaves, `last_activity: null` no mês vazio e **sem** total de quantity |
-| HTTP ponta a ponta | `handler/handler_test.go` | A pilha real (handler → service → Memory): 201/400/404/405/409/413, dois campos com tipo errado, ordem decrescente, `limit` padrão e máximo, paginação sem repetição, mês corrente, mês sem uso, `/health` 200/503 |
+| Validação | `domain/event_test.go` | Cada regra isolada, limites (custo 0 válido, timestamp exatamente "agora" válido), `NaN`/`Inf`, teto de custo, **acúmulo dos 6 erros**, normalização (UUID minúsculo, UTC, trim), `-03:00` virando o mês em UTC e conversão exata para micro-USD (28.13 → 28130000) |
+| Resumo | `domain/summary_test.go` | Totais e quebra por ferramenta, 0.1 + 0.2 = 0.3, 1 milhão de micro-transações somando exatamente US$ 1, `last_activity` em UTC, e o contrato JSON: `by_tool` objeto com as 3 chaves, `last_activity: null` no mês vazio e **sem** total de quantity |
+| Configuração | `config/config_test.go` | Padrões, leitura do ambiente e todos os erros de configuração reportados juntos (`CORS_ALLOWED_ORIGIN=*` recusado) |
+A pilha real (handler → service → Memory): 201/400/404/405/409/413, dois campos com tipo errado, ordem decrescente, `limit` padrão e máximo, paginação sem repetição, mês corrente, mês sem uso, `/health` 200/503, CORS (origem permitida, preflight, outra origem bloqueada), `X-Request-ID` (gerado, reaproveitado, recusado se inválido) e 500 sem vazar o erro interno |
 | **Contrato do repositório** | `repository/contract_test.go` | O **mesmo** conjunto de casos contra Memory e DynamoDB (LocalStack): duplicado não grava nada, ordem, `next_token` com limite exato, páginas sem repetição, cursor forjado, fronteiras do mês em UTC e **8 escritas concorrentes** do mesmo `event_id` sob `-race` |
 | Service Angular | `usage-api.spec.ts` | URL e parâmetros (com `HttpTestingController`), `next_token`, `POST /events`, propagação do 404 |
 | Tela | `usage-dashboard.spec.ts` | O que renderiza em cada estado: inicial, carregando, sucesso, atalhos, paginação, vazio (404), erro (400 e 503 + "Tentar novamente") e mês sem uso |
@@ -424,7 +441,7 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 
 | Grupo | Conteúdo |
 |---|---|
-| 21 válidos | 3 developers (`alice`, `bruno`, `carla`), as 3 ferramentas, mês corrente e anterior |
+| 21 válidos | 3 developers (`dev-123`, `dev-456`, `dev-789`), as 3 ferramentas, mês corrente e anteriores. O `dev-789` só tem eventos no mês corrente: no mês anterior ele demonstra o estado vazio (200 zerado, `last_activity: null`) |
 | 3 inválidos (400) | Ferramenta desconhecida; `quantity` 0 com custo negativo; UUID inválido + developer vazio + timestamp no futuro |
 | 1 duplicado explícito (409) | Reenvio do `event_id` 1 com outro `developer_id` e `timestamp` para provar idempotência já na primeira execução |
 
@@ -448,7 +465,7 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 | Timestamp no futuro | Estrito, sem tolerância a relógio adiantado | Segue o enunciado. Uma tolerância de segundos seria uma evolução simples |
 | `event_id` em maiúsculas | Normalizado para minúsculas | A mesma UUID não pode escapar do 409 pela caixa |
 | `quantity` fracionária | Aceita (`float64`) | ACUs do Devin e similares podem ser fracionárias |
-| Ligação frontend ↔ API | Proxy (nginx / `ng serve`), sem CORS | Uma origem só, a API fica simples |
+| Ligação frontend ↔ API | CORS restrito a `CORS_ALLOWED_ORIGIN` | A API é consumida direto pelo navegador; a origem é explícita, nunca `*` |
 
 ---
 
@@ -458,7 +475,7 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 |---|---|---|
 | Transação com item-trava para o 409 | `event_id` único de verdade, tudo ou nada | Cada evento custa ~4× uma escrita simples (2 itens × WCU dobrado de transação) |
 | Resumo calculado na leitura | Sempre consistente com os eventos, sem contadores para manter em sincronia | Lê todos os eventos do mês: cresce com o volume por developer |
-| Float arredondado em 6 casas | Simples, e o JSON continua número | Não é aritmética decimal exata. Para faturamento real, centavos inteiros ou decimal |
+| Custos em micro-USD (`int64`) | Somas exatas, inclusive de micro-transações | Teto de US$ 1 bilhão por evento (para a conversão não estourar `int64`); conversão na entrada e na saída |
 | `limit + 1` na Query | `next_token` só quando há próxima página | Lê 1 item a mais por página |
 | Repositório em memória nos testes | Testes rápidos, sem Docker | Precisa provar equivalência ao Dynamo: resolvido com o teste de contrato |
 | LocalStack fixado em 3.8 | Build reprodutível | Não acompanha novidades do LocalStack automaticamente |
@@ -469,18 +486,16 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 
 | Item | Estado | Como eu faria |
 |---|---|---|
-| `developer_id` com `/` pelo nginx | O `proxy_pass` com URI repassa o caminho já decodificado, e `%2F` vira `/`. Direto na API (:8080) funciona | Restringir os caracteres de `developer_id` na validação, ou `rewrite` no nginx repassando a URI original |
 | Resumo em volume alto | Lê todos os eventos do mês | Contadores por mês atualizados na mesma transação da escrita, ou DynamoDB Streams + agregação assíncrona |
 | Autenticação | Inexistente | Token no gateway; o `developer_id` viria do token, não do corpo |
-| Valores monetários | `float64` arredondado | Micro-dólares inteiros (`int64`) de ponta a ponta |
 
 ### Roteiro sugerido para os 15 minutos da apresentação
 
 | Tempo | Bloco | O que mostrar |
 |---|---|---|
 | ~2 min | Visão geral | Arquitetura em 3 camadas (`handler` → `service` → `repository`) + subida com `docker compose up --build` |
-| ~5 min | Demonstração ao vivo | Abrir `:4200`, consultar `alice`/`bruno`, registrar novo evento (`POST /events`), testar `400` e `409` no `curl`/seed |
-| ~5 min | Decisões técnicas | Chaves `pk`/`sk` em UTC com 9 casas sem `Scan`, trava transacional do `409`, `limit + 1`, teste de contrato e estados com signals |
+| ~5 min | Demonstração ao vivo | Abrir `:4200`, consultar `dev-123`/`dev-789`, registrar novo evento (`POST /events`), testar `400` e `409` no `curl`/seed |
+| ~5 min | Decisões técnicas | Chaves `PK`/`SK` (`TS#` em UTC com 9 casas) sem `Scan`, micro-USD, trava transacional do `409`, `limit + 1`, teste de contrato e estados com signals |
 | ~3 min | Aprendizados e evoluções | O que foi novo (DynamoDB/Angular/LocalStack), trade-offs e evoluções para produção (§12 e §13) |
 
 ---
@@ -491,16 +506,17 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 |---|---|
 | `docker compose up` sobe tudo sem passo manual | §1, verificado no CI (job `smoke`) |
 | API Go com os endpoints | §3 |
-| 400 com todos os erros | §3, `service/event.go`, `handler/decode.go` |
+| 400 com todos os erros | §3, `domain/event.go`, `handler/decode.go` |
 | Gravar e ler do DynamoDB (LocalStack) | §5, `repository/dynamo.go` |
 | Ordem decrescente e resumo correto | §5.2, §6, testes em §9 |
 | Frontend Angular consumindo a API | §7 |
 | Testes de backend e frontend | §9 |
 | **Diferenciais:** 409 por `event_id` | §5.3 |
 | Paginação com `next_token` e "carregar mais" | §5.4, §7 |
-| Logs JSON · graceful shutdown · multi-stage | §4 |
+| Logs JSON com `request_id` · graceful shutdown · multi-stage com `HEALTHCHECK` e usuário não-root | §4 |
 | CI · Makefile · OpenAPI (`docs/openapi.yaml`) | §1 e `docs/openapi.yaml` |
 | Testes de integração + concorrência com LocalStack | §9 (`contract_test.go`) |
+| Configuração 12-factor validada no startup · CORS restrito · custos em micro-USD | §1, §6, §7 |
 
 ---
 

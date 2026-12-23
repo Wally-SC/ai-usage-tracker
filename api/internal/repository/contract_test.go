@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
+	"aiusage/internal/domain"
 	"aiusage/internal/service"
 )
 
@@ -24,7 +24,7 @@ import (
 // comporta como o DynamoDB.
 
 func TestMemoryContract(t *testing.T) {
-	runContract(t, func(*testing.T) service.Repository { return NewMemory() })
+	runContract(t, func(*testing.T) service.EventRepository { return NewMemory() })
 }
 
 // TestDynamoContract roda contra o LocalStack (ou DynamoDB real) quando
@@ -47,7 +47,7 @@ func TestDynamoContract(t *testing.T) {
 	}
 	client := dynamodb.NewFromConfig(cfg, func(o *dynamodb.Options) { o.BaseEndpoint = aws.String(endpoint) })
 
-	runContract(t, func(t *testing.T) service.Repository {
+	runContract(t, func(t *testing.T) service.EventRepository {
 		return NewDynamo(client, createTable(t, client))
 	})
 }
@@ -59,12 +59,12 @@ func createTable(t *testing.T, client *dynamodb.Client) string {
 	_, err := client.CreateTable(ctx, &dynamodb.CreateTableInput{
 		TableName: aws.String(table),
 		AttributeDefinitions: []types.AttributeDefinition{
-			{AttributeName: aws.String("pk"), AttributeType: types.ScalarAttributeTypeS},
-			{AttributeName: aws.String("sk"), AttributeType: types.ScalarAttributeTypeS},
+			{AttributeName: aws.String("PK"), AttributeType: types.ScalarAttributeTypeS},
+			{AttributeName: aws.String("SK"), AttributeType: types.ScalarAttributeTypeS},
 		},
 		KeySchema: []types.KeySchemaElement{
-			{AttributeName: aws.String("pk"), KeyType: types.KeyTypeHash},
-			{AttributeName: aws.String("sk"), KeyType: types.KeyTypeRange},
+			{AttributeName: aws.String("PK"), KeyType: types.KeyTypeHash},
+			{AttributeName: aws.String("SK"), KeyType: types.KeyTypeRange},
 		},
 		BillingMode: types.BillingModePayPerRequest,
 	})
@@ -83,18 +83,18 @@ func createTable(t *testing.T, client *dynamodb.Client) string {
 
 var base = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
-func event(n int, dev string, at time.Time) service.Event {
-	return service.Event{
+func event(n int, dev string, at time.Time) domain.Event {
+	return domain.Event{
 		EventID:     fmt.Sprintf("00000000-0000-4000-8000-%012d", n),
 		DeveloperID: dev,
-		Tool:        service.ToolCopilot,
+		Tool:        domain.ToolCopilot,
 		Quantity:    1,
-		CostUSD:     0.1,
+		CostUSD:     domain.MicroUSDFromFloat(0.1),
 		Timestamp:   at,
 	}
 }
 
-func saveAll(t *testing.T, repo service.Repository, events ...service.Event) {
+func saveAll(t *testing.T, repo service.EventRepository, events ...domain.Event) {
 	t.Helper()
 	for _, e := range events {
 		if err := repo.Save(context.Background(), e); err != nil {
@@ -103,7 +103,7 @@ func saveAll(t *testing.T, repo service.Repository, events ...service.Event) {
 	}
 }
 
-func ids(events []service.Event) []string {
+func ids(events []domain.Event) []string {
 	out := make([]string, len(events))
 	for i, e := range events {
 		out[i] = e.EventID[len(e.EventID)-2:]
@@ -111,7 +111,7 @@ func ids(events []service.Event) []string {
 	return out
 }
 
-func runContract(t *testing.T, newRepo func(*testing.T) service.Repository) {
+func runContract(t *testing.T, newRepo func(*testing.T) service.EventRepository) {
 	ctx := context.Background()
 
 	t.Run("event_id duplicado com outro developer e timestamp não grava nada", func(t *testing.T) {
@@ -120,7 +120,7 @@ func runContract(t *testing.T, newRepo func(*testing.T) service.Repository) {
 
 		err := repo.Save(ctx, event(1, "bob", base.Add(time.Hour)))
 
-		if !errors.Is(err, service.ErrDuplicate) {
+		if !errors.Is(err, domain.ErrDuplicate) {
 			t.Fatalf("erro = %v, quer ErrDuplicate", err)
 		}
 		if got, _, _ := repo.ListByDeveloper(ctx, "bob", 10, ""); len(got) != 0 {
@@ -189,7 +189,7 @@ func runContract(t *testing.T, newRepo func(*testing.T) service.Repository) {
 	t.Run("cursor forjado é rejeitado", func(t *testing.T) {
 		repo := newRepo(t)
 		_, _, err := repo.ListByDeveloper(ctx, "alice", 2, "lixo")
-		if !errors.Is(err, service.ErrInvalidCursor) {
+		if !errors.Is(err, domain.ErrInvalidCursor) {
 			t.Errorf("erro = %v, quer ErrInvalidCursor", err)
 		}
 	})
@@ -213,35 +213,56 @@ func runContract(t *testing.T, newRepo func(*testing.T) service.Repository) {
 		}
 	})
 
-	t.Run("escritas concorrentes com o mesmo event_id aceitam só uma", func(t *testing.T) {
+	// 8 goroutines disparam o mesmo event_id (com developer e timestamp diferentes)
+	// ao mesmo tempo: exatamente uma grava, as outras recebem ErrDuplicate.
+	// Rodar com -race também confere o mutex do Memory.
+	t.Run("escritas concorrentes com o mesmo event_id gravam só uma", func(t *testing.T) {
 		repo := newRepo(t)
 		const workers = 8
-		var created, duplicates atomic.Int32
-		var wg sync.WaitGroup
+		results := make(chan error, workers)
 		start := make(chan struct{})
-
-		for i := 0; i < workers; i++ {
+		var wg sync.WaitGroup
+		for i := range workers {
 			wg.Add(1)
-			go func(idx int) {
+			go func() {
 				defer wg.Done()
 				<-start
-				err := repo.Save(ctx, event(1, fmt.Sprintf("dev-%d", idx), base.Add(time.Duration(idx)*time.Minute)))
-				switch {
-				case err == nil:
-					created.Add(1)
-				case errors.Is(err, service.ErrDuplicate):
-					duplicates.Add(1)
-				default:
-					t.Errorf("worker %d: erro inesperado: %v", idx, err)
-				}
-			}(i)
+				results <- repo.Save(ctx, event(1, fmt.Sprintf("dev-%d", i), base.Add(time.Duration(i)*time.Minute)))
+			}()
 		}
-
 		close(start)
 		wg.Wait()
+		close(results)
 
-		if created.Load() != 1 || duplicates.Load() != workers-1 {
-			t.Errorf("created=%d, duplicates=%d; quer 1 e %d", created.Load(), duplicates.Load(), workers-1)
+		var created, duplicates int
+		for err := range results {
+			switch {
+			case err == nil:
+				created++
+			case errors.Is(err, domain.ErrDuplicate):
+				duplicates++
+			default:
+				t.Errorf("erro inesperado: %v", err)
+			}
+		}
+		if created != 1 || duplicates != workers-1 {
+			t.Errorf("gravou %d e recusou %d; quer 1 e %d", created, duplicates, workers-1)
+		}
+	})
+
+	t.Run("custo em micro-USD volta exato do banco", func(t *testing.T) {
+		repo := newRepo(t)
+		e := event(1, "alice", base)
+		e.CostUSD = domain.MicroUSDFromFloat(28.13)
+		saveAll(t, repo, e)
+
+		got, _, err := repo.ListByDeveloper(ctx, "alice", 1, "")
+
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].CostUSD != 28_130_000 {
+			t.Errorf("custo lido = %v; quer 28130000 micro-USD", got)
 		}
 	})
 }

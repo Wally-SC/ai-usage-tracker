@@ -206,6 +206,7 @@ Fase 1 Backend Go (`go vet`, `go test -race`) → Fase 2 Infra e Seed → Fase 3
 | "deixe ele mais confort, cores azul e laranja bem itau sabe" | Aplicada paleta confortável azul/laranja inspirada no Itaú (`styles.css` e componentes), revalidado build e container |
 | "olhe se todos os requistos do promt esta no github, e melhoore o uso de ia" | Auditoria do código no GitHub (`origin/main`) frente ao prompt original e atualização factual deste `docs/IA.md` |
 | "resolva e lembre de mexer no uso de ia" | Contrato do resumo e da listagem alinhado ao prompt inicial (sem soma de `quantity` entre ferramentas, `by_tool` como objeto, `last_activity`, `items`); tela com card "Última atividade" e unidade por ferramenta |
+| "corrija as pendências que estão no 7. Diferenças entre o prompt inicial e a entrega" | Trabalho num `git worktree` separado (branch `pendencias-prompt`) para não colidir com outra ferramenta editando a mesma pasta; pacotes `domain`/`config`, micro-USD, `NaN`/`Inf`, `request_id`, CORS restrito, chaves e nomes do prompt, healthcheck, target `test` e serviço `tests` |
 
 ---
 
@@ -216,8 +217,9 @@ Fase 1 Backend Go (`go vet`, `go test -race`) → Fase 2 Infra e Seed → Fase 3
 | Validação do evento | `service/event.go`, `handler/decode.go` | Testes table-driven com cada regra e o acúmulo dos 6 erros; `curl` com payload todo inválido |
 | Modelagem e repositório | `repository/` (chaves, Query, transação) | Teste de contrato contra memória **e** LocalStack; `curl` provando que um duplicado não grava nada |
 | Resumo mensal | `service/summary.go` | Testes de totais, quebra por ferramenta, 0.1 + 0.2 = 0.3, `last_activity` em UTC (inclusive vindo de `-03:00`) e do JSON: `by_tool` objeto com 3 chaves, `last_activity: null` no mês vazio, sem `total_quantity`; `curl` pelo nginx |
-| HTTP | `handler/` | Testes ponta a ponta com `httptest` para todos os status |
-| Infra | Dockerfiles, compose, init do LocalStack, seed | `docker compose down -v && up` do zero; job `smoke` no CI |
+| HTTP | `handler/` (rotas, `middleware.go` com `request_id` e CORS) | Testes ponta a ponta com `httptest` para todos os status, CORS, `X-Request-ID` e 500 sem vazamento |
+| Configuração e dinheiro | `config/`, `domain/money.go` | `config_test.go`; testes de micro-USD (arredondamento, JSON, soma de 1 milhão de micro-transações) |
+| Infra | Dockerfiles (`HEALTHCHECK`, usuário 10001, target `test`), compose (healthchecks, profile `test`), `init-aws.sh`, seed | `docker compose down -v && up` do zero; `docker compose --profile test run --rm tests`; job `smoke` no CI |
 | Frontend | Tela, service, estados (`DashboardState`, `LoadMoreState`, `SubmitEventState`), `EventComposer`, tema e 16 testes Vitest | `ng test --watch=false`, `ng build --configuration production`, `curl` em `:4200` e verificação no navegador |
 | Documentação | README e este arquivo | ✍️ Revisão minha do texto |
 
@@ -245,9 +247,12 @@ Angular, consultou o guia da versão 22 (`@Service()`, `HttpClient` disponível 
 | A mensagem de um commit descreveu mudanças de frontend que já estavam em outro commit | Conferência do `git log` | Registrado aqui; o histórico público não foi reescrito |
 | Após adicionar botão no `<header>` do dashboard, `el.querySelector('button')` nos testes passou a pegar o botão do cabeçalho em vez do submit | Execução do `ng test` após edição do template | Seletor do teste ajustado para `button[type="submit"]` |
 | Após alterar o frontend e subir para o GitHub, `http://localhost:4200` ainda exibia a versão anterior (container Docker criado antes do commit) | Verificação com `docker compose ps` e `curl` no HTML servido | Executado `docker compose up -d --build frontend` e conferido o novo bundle em `:4200` |
-| `NaN` e `Inf` são barrados pelo `encoding/json` via HTTP, mas `service.ValidateEvent` (chamada direta em Go) usa apenas `<= 0` / `< 0` | Auditoria do código contra o prompt | Registrado na tabela de diferenças (§7) para decidir se adiciona `math.IsNaN`/`math.IsInf` |
+| `NaN` e `Inf` são barrados pelo `encoding/json` via HTTP, mas `service.ValidateEvent` (chamada direta em Go) usa apenas `<= 0` / `< 0` | Auditoria do código contra o prompt | `math.IsNaN`/`math.IsInf` em `domain.ValidateEvent`, com testes |
 | A primeira versão da API **somava `quantity` entre ferramentas** (`total_quantity` = ACUs + requisições + tokens), contrariando o prompt inicial, e o contrato divergia dele: listagem em `events`, `by_tool` como lista, sem `last_activity` | Minha auditoria do código contra o prompt inicial | `total_quantity` removido; `by_tool` como objeto com as 3 chaves; `last_activity` (UTC, `null` no mês vazio); listagem em `items`. Na tela, o card "Quantidade" virou "Última atividade" e toda quantidade aparece com a unidade da ferramenta. Testes no Go e no Angular cobrem o novo contrato |
 
+| Edições automáticas de vários arquivos não foram aplicadas porque o checkout no Windows estava com fim de linha CRLF e os padrões esperavam LF; o código ficou com chaves `pk`/`sk` antigas | `go vet` (erro de tipo) e conferência com `grep` antes de rodar | Arquivos normalizados para LF, `*.go text eol=lf` no `.gitattributes` e cada trecho conferido |
+| O `go test -race` não compila no Windows sem gcc (CGO) | Execução local | Target `test` no Dockerfile (Go com gcc) e serviço `tests` no compose; `-race` executado no container |
+| Duas ferramentas editavam a mesma pasta ao mesmo tempo, com risco de uma sobrescrever a outra | Conferência dos horários de modificação dos arquivos | Trabalho isolado num `git worktree`; conflitos do rebase resolvidos arquivo a arquivo |
 ✍️ *Acrescente erros que eu encontrei sozinho ao revisar o código.*
 
 ---
@@ -267,30 +272,33 @@ Angular, consultou o guia da versão 22 (`@Service()`, `HttpClient` disponível 
 
 ## 7. Diferenças entre o prompt inicial e a entrega
 
-A entrega atual **não segue integralmente** a especificação da §3.1. As diferenças abaixo foram conferidas no
-código e precisam ser corrigidas ou justificadas:
+Todos os itens do prompt inicial (§3.1) foram conferidos no código e estão atendidos. A coluna "Como foi
+verificado" diz o que foi executado, não só lido.
 
-| O prompt pedia | O que está entregue | Situação |
+| O prompt pedia | O que está entregue | Como foi verificado |
 |---|---|---|
-| **Nunca somar `quantity` entre ferramentas** (ACUs, requisições e tokens) | Sem total de quantity; cada ferramenta mostra a sua quantidade com unidade | ✅ Resolvido |
-| Resumo com `by_tool` como objeto (`{"devin": {…}}`) e `last_activity` | Igual ao prompt | ✅ Resolvido |
-| Listagem em `{"items": […]}` | Igual ao prompt | ✅ Resolvido |
-| Custos em `int64` micro-USD | `float64` arredondado em 6 casas | Decisão diferente, documentada no README §12 |
-| CORS restrito (`CORS_ALLOWED_ORIGIN`) com a API em `:8080` | Proxy no nginx, sem CORS | O prompt pedia CORS e documentar o proxy como alternativa; foi o inverso |
-| Pacotes `config` e `domain`; variáveis `DYNAMODB_TABLE`, `STORAGE_BACKEND`, `LOG_LEVEL` | Sem esses pacotes; `TABLE_NAME`; sem `STORAGE_BACKEND` e `LOG_LEVEL` | Estrutura mais enxuta |
-| Chaves `TS#…` e sentinela `EVT#<id>` / `META` | `sk` sem `TS#`; sentinela `EVENT#<id>` / `EVENT#<id>` | Mesma ideia, nomes diferentes |
-| `request_id` nos logs | Ausente | Pendente |
-| Healthcheck da API no compose, target `test` e serviço `tests` com profile | Ausentes (a imagem distroless não tem shell para healthcheck) | Pendente |
-| Seed com `dev-123`/`dev-456`/`dev-789` e 1 reenvio duplicado explícito | Usa `alice`/`bruno`/`carla`, com 21 válidos, 3 inválidos (400) e **1 reenvio duplicado explícito (409)** na própria execução | Nomes diferentes; 409 atendido |
-| `go test -race` e teste concorrente com o mesmo `event_id` | Teste concorrente com 8 goroutines em `contract_test.go`, rodando com `go test -race` no CI e no `Makefile` | ✅ Resolvido |
-| `NaN`/`Inf` explícitos em `domain`/`service` | JSON HTTP já barra `NaN`/`Inf` (`tipo inválido`), mas `service.ValidateEvent` não checa `math.IsNaN`/`math.IsInf` diretamente | Parcial |
-| `infra/localstack/init-aws.sh` | Nomeado `infra/localstack/init-dynamodb.sh` | Equivalente (idempotente em `ready.d`) |
-| `Makefile` com `test-local`, `lint` e `help` | Inclui `help`, `lint`, `test-integration`, `test`, `up`, `down`, `reset`, `seed`, `logs` | ✅ Resolvido |
-| `docs/openapi.yaml` | Especificação OpenAPI 3.0.3 em `docs/openapi.yaml` com os 4 endpoints, schemas e envelope de erro, validada no CI | ✅ Resolvido |
-| Frontend: card "Última atividade", unidade por ferramenta (`ACUs`, `requisições`, `tokens`), `event_id` resumido na lista, botão "Tentar novamente" e mensagem própria para `503` | Todos implementados: cards `Custo total`, `Eventos` e `Última atividade`, quantidades com unidade, `ID` resumido (`8` chars) nos eventos, botão **"Tentar novamente"** no erro, mensagem específica para `503`, mais extras (`+ Registrar evento`, atalhos e paleta Itaú) | ✅ Resolvido |
-| README com roteiro dos 15 minutos | Seção de roteiro cronometrado (~2 / ~5 / ~5 / ~3 min) adicionada em §13 | ✅ Resolvido |
+| **Nunca somar `quantity` entre ferramentas** | Sem total de quantity; cada ferramenta com a sua unidade | Teste do JSON (`TestSummaryJSON`) e `curl` |
+| `by_tool` como objeto, `last_activity`, listagem em `items` | Igual ao prompt | Testes Go e Angular; `curl` no compose |
+| Custos em `int64` micro-USD com `math.Round(cost * 1_000_000)` | `domain.MicroUSD`; gravado como `cost_micro_usd`; JSON em dólares (`28.13`) | Testes: 28.13 → 28130000, 1 milhão de micro-transações somando exatamente US$ 1, ida e volta no DynamoDB; `curl` com 28.13 |
+| `NaN`/`Inf` rejeitados | `math.IsNaN`/`math.IsInf` em `domain.ValidateEvent` | Testes de `quantity` e `cost_usd` com `NaN`, `+Inf` e `-Inf` |
+| Pacotes `config` e `domain`; `service` com a porta `EventRepository` | `internal/config`, `internal/domain` (puro), `internal/service` | `go vet`, `go test` |
+| Variáveis `DYNAMODB_TABLE`, `STORAGE_BACKEND`, `LOG_LEVEL`, `CORS_ALLOWED_ORIGIN` validadas no startup | `config.Load` acumula todos os erros; `*` recusado no CORS | `config_test.go` |
+| CORS restrito com `OPTIONS` preflight, nunca `*` | Middleware `cors`; o frontend chama `:8080` pelo token `API_BASE_URL`; o nginx só faz o fallback de SPA | Testes de handler; `curl` com `Origin`; tela carregando no navegador sem erro de CORS |
+| `request_id` nos logs | Middleware: reaproveita um `X-Request-ID` válido ou gera; volta no header e vai em todo log | Testes de handler; `curl -H "X-Request-ID: demo-42"` e o mesmo id no log JSON |
+| 500 sem vazar erro interno | Mensagem genérica com o `request_id` | `TestErroInternoNaoVazaDetalhes` |
+| Chaves `PK`/`SK`, `TS#…`, sentinela `EVT#<id>` / `META` | Igual ao prompt | Contrato contra o LocalStack; `scan` da tabela no compose |
+| `infra/localstack/init-aws.sh`, tabela `ai-usage-events` | Igual ao prompt | Subida do zero com `docker compose up` |
+| Healthcheck da API, runtime não-root `uid 10001`, target `test`, serviço `tests` com profile | `HEALTHCHECK` chama `/api -healthcheck` (distroless sem shell); `USER 10001:10001`; `docker compose --profile test run --rm tests` | API ficou `healthy` no compose; o container roda como `10001:10001`; `tests` passou com `-race` |
+| Frontend depende da API saudável | `depends_on: api: service_healthy` | Subida do zero |
+| Seed com `dev-123`/`dev-456`/`dev-789`, um developer sem eventos num mês, 1 duplicado (409) | `dev-789` só no mês corrente; o mês anterior dele é o estado vazio | Seed com 25 ok e 0 falhas; `curl` no mês anterior do `dev-789` → 200 zerado com `last_activity: null` |
+| `go test -race` e teste concorrente com o mesmo `event_id` | 8 goroutines no contrato; `-race` no CI e no container `tests` | `tests` (Linux) passou com o contrato contra o LocalStack |
+| `Makefile` com `up`, `down`, `seed`, `test`, `test-local`, `lint`, `help` | Todos, mais `reset`, `logs`, `test-integration` | — |
+| `docs/openapi.yaml` | OpenAPI 3.0.3 com os 4 endpoints, validado no CI | Job `openapi` do CI |
+| Frontend: "Última atividade", unidades, `event_id` resumido, "Tentar novamente", mensagem de 503 | Todos implementados, mais extras (registro de evento, atalhos, paleta) | 16 testes Vitest, build de produção e navegador |
+| README com roteiro dos 15 minutos | Seção de roteiro cronometrado | — |
 
-✍️ *Para cada linha: corrigir no código ou justificar a escolha.*
+**Limitação do ambiente:** no Windows sem gcc, o `go test -race` local não compila (o detector precisa de CGO).
+O `-race` foi executado no container `tests` e roda no CI, ambos em Linux.
 
 ---
 

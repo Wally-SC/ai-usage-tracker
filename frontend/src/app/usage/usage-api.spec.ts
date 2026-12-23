@@ -33,7 +33,7 @@ describe('UsageApi', () => {
     };
 
     const result = firstValueFrom(api.getSummary('ana maria', '2026-12'));
-    const req = http.expectOne('/api/developers/ana%20maria/summary?month=2026-12');
+    const req = http.expectOne('http://localhost:8080/developers/ana%20maria/summary?month=2026-12');
     expect(req.request.method).toBe('GET');
     req.flush(summary);
 
@@ -42,11 +42,11 @@ describe('UsageApi', () => {
 
   it('busca eventos recentes com limit e next_token quando informado', async () => {
     const first = firstValueFrom(api.getRecentEvents('alice', 10));
-    http.expectOne('/api/developers/alice/events?limit=10').flush({ items: [], next_token: 'tok1' });
+    http.expectOne('http://localhost:8080/developers/alice/events?limit=10').flush({ items: [], next_token: 'tok1' });
     expect(await first).toEqual({ items: [], next_token: 'tok1' });
 
     const second = firstValueFrom(api.getRecentEvents('alice', 10, 'tok1'));
-    http.expectOne('/api/developers/alice/events?limit=10&next_token=tok1').flush({ items: [] });
+    http.expectOne('http://localhost:8080/developers/alice/events?limit=10&next_token=tok1').flush({ items: [] });
     expect(await second).toEqual({ items: [] });
   });
 
@@ -62,7 +62,7 @@ describe('UsageApi', () => {
     const created: UsageEvent = { ...payload };
 
     const result = firstValueFrom(api.createEvent(payload));
-    const req = http.expectOne('/api/events');
+    const req = http.expectOne('http://localhost:8080/events');
     expect(req.request.method).toBe('POST');
     expect(req.request.body).toEqual(payload);
     req.flush(created, { status: 201, statusText: 'Created' });
@@ -73,7 +73,7 @@ describe('UsageApi', () => {
   it('propaga o 404 como HttpErrorResponse para o componente decidir o estado', async () => {
     const result = firstValueFrom(api.getSummary('ninguem', '2026-12'));
     http
-      .expectOne('/api/developers/ninguem/summary?month=2026-12')
+      .expectOne('http://localhost:8080/developers/ninguem/summary?month=2026-12')
       .flush({ errors: [{ message: 'nenhum evento' }] }, { status: 404, statusText: 'Not Found' });
 
     await expect(result).rejects.toBeInstanceOf(HttpErrorResponse);

@@ -1,6 +1,7 @@
-package service
+package domain
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -12,7 +13,7 @@ func ptr(v float64) *float64 { return &v }
 func validInput() EventInput {
 	return EventInput{
 		EventID:     "3f2b6c1e-8a4d-4e8b-9c1a-2b3c4d5e6f70",
-		DeveloperID: "alice",
+		DeveloperID: "dev-123",
 		Tool:        "copilot",
 		Quantity:    ptr(10),
 		CostUSD:     ptr(0.5),
@@ -45,6 +46,11 @@ func TestValidateEvent(t *testing.T) {
 		{name: "quantity ausente", edit: func(in *EventInput) { in.Quantity = nil }, wantFields: []string{"quantity"}},
 		{name: "custo negativo", edit: func(in *EventInput) { in.CostUSD = ptr(-0.01) }, wantFields: []string{"cost_usd"}},
 		{name: "custo ausente", edit: func(in *EventInput) { in.CostUSD = nil }, wantFields: []string{"cost_usd"}},
+		{name: "quantity NaN", edit: func(in *EventInput) { in.Quantity = ptr(math.NaN()) }, wantFields: []string{"quantity"}},
+		{name: "quantity infinita", edit: func(in *EventInput) { in.Quantity = ptr(math.Inf(1)) }, wantFields: []string{"quantity"}},
+		{name: "custo NaN", edit: func(in *EventInput) { in.CostUSD = ptr(math.NaN()) }, wantFields: []string{"cost_usd"}},
+		{name: "custo -Inf", edit: func(in *EventInput) { in.CostUSD = ptr(math.Inf(-1)) }, wantFields: []string{"cost_usd"}},
+		{name: "custo acima do teto", edit: func(in *EventInput) { in.CostUSD = ptr(MaxCostUSD + 1) }, wantFields: []string{"cost_usd"}},
 		{name: "timestamp sem fuso", edit: func(in *EventInput) { in.Timestamp = "2026-12-10 09:30:00" }, wantFields: []string{"timestamp"}},
 		{name: "timestamp no futuro", edit: func(in *EventInput) { in.Timestamp = "2026-12-15T12:00:01Z" }, wantFields: []string{"timestamp"}},
 		{
@@ -85,8 +91,10 @@ func TestValidateEvent(t *testing.T) {
 func TestValidateEventNormaliza(t *testing.T) {
 	in := validInput()
 	in.EventID = "3F2B6C1E-8A4D-4E8B-9C1A-2B3C4D5E6F70"
-	in.DeveloperID = "  alice  "
-	in.Timestamp = "2026-12-10T06:30:00-03:00"
+	in.DeveloperID = "  dev-123  "
+	in.CostUSD = ptr(28.13)
+	// 22:30 de 30/11 em -03:00 já é dezembro em UTC: o mês do resumo segue o UTC.
+	in.Timestamp = "2026-11-30T22:30:00-03:00"
 
 	e, errs := ValidateEvent(in, now)
 
@@ -96,10 +104,35 @@ func TestValidateEventNormaliza(t *testing.T) {
 	if e.EventID != "3f2b6c1e-8a4d-4e8b-9c1a-2b3c4d5e6f70" {
 		t.Errorf("event_id = %q, quer minúsculo", e.EventID)
 	}
-	if e.DeveloperID != "alice" {
+	if e.DeveloperID != "dev-123" {
 		t.Errorf("developer_id = %q, quer sem espaços", e.DeveloperID)
 	}
-	if want := time.Date(2026, 12, 10, 9, 30, 0, 0, time.UTC); !e.Timestamp.Equal(want) || e.Timestamp.Location() != time.UTC {
+	if e.CostUSD != 28_130_000 {
+		t.Errorf("cost_usd = %d micro-USD, quer 28130000 (arredondado, não truncado)", e.CostUSD)
+	}
+	if want := time.Date(2026, 12, 1, 1, 30, 0, 0, time.UTC); !e.Timestamp.Equal(want) || e.Timestamp.Location() != time.UTC {
 		t.Errorf("timestamp = %v, quer %v em UTC", e.Timestamp, want)
+	}
+}
+
+func TestMicroUSD(t *testing.T) {
+	tests := []struct {
+		usd      float64
+		micro    MicroUSD
+		jsonText string
+	}{
+		{28.13, 28_130_000, "28.13"},
+		{0.000001, 1, "0.000001"},
+		{0, 0, "0"},
+		{1.5, 1_500_000, "1.5"},
+	}
+	for _, tt := range tests {
+		got := MicroUSDFromFloat(tt.usd)
+		if got != tt.micro {
+			t.Errorf("MicroUSDFromFloat(%v) = %d, quer %d", tt.usd, got, tt.micro)
+		}
+		if b, _ := got.MarshalJSON(); string(b) != tt.jsonText {
+			t.Errorf("JSON de %d = %s, quer %s", got, b, tt.jsonText)
+		}
 	}
 }

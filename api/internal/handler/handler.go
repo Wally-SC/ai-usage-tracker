@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"aiusage/internal/domain"
 	"aiusage/internal/service"
 )
 
@@ -22,7 +23,9 @@ type Handler struct {
 	log *slog.Logger
 }
 
-func New(svc *service.Service, log *slog.Logger) http.Handler {
+// New monta as rotas e os middlewares: request_id -> log -> CORS -> rotas.
+// O request_id vem primeiro para o log e as respostas de erro já o terem.
+func New(svc *service.Service, log *slog.Logger, corsAllowedOrigin string) http.Handler {
 	h := &Handler{svc: svc, log: log}
 	routes := []struct {
 		method, path string
@@ -43,7 +46,8 @@ func New(svc *service.Service, log *slog.Logger) http.Handler {
 		mux.HandleFunc(rt.path, methodNotAllowed(rt.method))
 	}
 	mux.HandleFunc("/", notFound)
-	return h.logRequests(mux)
+
+	return withRequestID(h.logRequests(cors(corsAllowedOrigin, mux)))
 }
 
 func (h *Handler) createEvent(w http.ResponseWriter, r *http.Request) {
@@ -51,12 +55,12 @@ func (h *Handler) createEvent(w http.ResponseWriter, r *http.Request) {
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge):
-		writeErrors(w, http.StatusRequestEntityTooLarge, service.FieldError{
+		writeErrors(w, http.StatusRequestEntityTooLarge, domain.FieldError{
 			Field: "body", Message: "corpo maior que o limite de 1 MiB",
 		})
 		return
 	case err != nil:
-		writeErrors(w, http.StatusBadRequest, service.FieldError{Field: "body", Message: err.Error()})
+		writeErrors(w, http.StatusBadRequest, domain.FieldError{Field: "body", Message: err.Error()})
 		return
 	}
 
@@ -91,7 +95,7 @@ func (h *Handler) health(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), healthTimeout)
 	defer cancel()
 	if err := h.svc.Health(ctx); err != nil {
-		h.log.WarnContext(ctx, "health check falhou", "error", err)
+		h.log.WarnContext(ctx, "health check falhou", "request_id", requestIDFrom(ctx), "error", err)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
 		return
 	}
@@ -99,44 +103,52 @@ func (h *Handler) health(w http.ResponseWriter, r *http.Request) {
 }
 
 type errorResponse struct {
-	Errors []service.FieldError `json:"errors"`
+	Errors []domain.FieldError `json:"errors"`
 }
 
 // writeError mapeia erros de domínio para status HTTP. O que não é erro de
-// domínio vira 500 sem detalhes no corpo. O detalhe completo vai só para o log.
+// domínio vira 500 com mensagem genérica: o erro cru (inclusive do AWS SDK)
+// vai só para o log, junto com o request_id para achar a requisição.
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
-	var verr *service.ValidationError
+	var verr *domain.ValidationError
 	switch {
 	case errors.As(err, &verr):
 		writeErrors(w, http.StatusBadRequest, verr.Errors...)
-	case errors.Is(err, service.ErrDuplicate):
-		writeErrors(w, http.StatusConflict, service.FieldError{
+	case errors.Is(err, domain.ErrDuplicate):
+		writeErrors(w, http.StatusConflict, domain.FieldError{
 			Field: "event_id", Message: "já existe um evento com este event_id",
 		})
-	case errors.Is(err, service.ErrNotFound):
-		writeErrors(w, http.StatusNotFound, service.FieldError{
+	case errors.Is(err, domain.ErrNotFound):
+		writeErrors(w, http.StatusNotFound, domain.FieldError{
 			Field: "developer_id", Message: "nenhum evento encontrado para este developer",
 		})
 	default:
-		h.log.ErrorContext(r.Context(), "erro interno", "method", r.Method, "path", r.URL.Path, "error", err)
-		writeErrors(w, http.StatusInternalServerError, service.FieldError{Message: "erro interno"})
+		h.log.ErrorContext(r.Context(), "erro interno",
+			"request_id", requestIDFrom(r.Context()),
+			"method", r.Method,
+			"path", r.URL.Path,
+			"error", err,
+		)
+		writeErrors(w, http.StatusInternalServerError, domain.FieldError{
+			Message: "erro interno; informe o request_id " + requestIDFrom(r.Context()),
+		})
 	}
 }
 
 func methodNotAllowed(allowed string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", allowed)
-		writeErrors(w, http.StatusMethodNotAllowed, service.FieldError{
+		writeErrors(w, http.StatusMethodNotAllowed, domain.FieldError{
 			Message: "método " + r.Method + " não permitido; use " + allowed,
 		})
 	}
 }
 
 func notFound(w http.ResponseWriter, _ *http.Request) {
-	writeErrors(w, http.StatusNotFound, service.FieldError{Message: "rota não encontrada"})
+	writeErrors(w, http.StatusNotFound, domain.FieldError{Message: "rota não encontrada"})
 }
 
-func writeErrors(w http.ResponseWriter, status int, errs ...service.FieldError) {
+func writeErrors(w http.ResponseWriter, status int, errs ...domain.FieldError) {
 	writeJSON(w, status, errorResponse{Errors: errs})
 }
 
@@ -144,28 +156,4 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body) // cabeçalho já foi enviado; não há o que fazer se falhar
-}
-
-type statusRecorder struct {
-	http.ResponseWriter
-	status int
-}
-
-func (s *statusRecorder) WriteHeader(code int) {
-	s.status = code
-	s.ResponseWriter.WriteHeader(code)
-}
-
-func (h *Handler) logRequests(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(rec, r)
-		h.log.InfoContext(r.Context(), "request",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", rec.status,
-			"duration_ms", time.Since(start).Milliseconds(),
-		)
-	})
 }

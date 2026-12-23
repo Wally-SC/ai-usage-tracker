@@ -13,18 +13,21 @@ import (
 	"testing"
 	"time"
 
+	"aiusage/internal/domain"
 	"aiusage/internal/repository"
 	"aiusage/internal/service"
 )
 
 var now = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 
+const allowedOrigin = "http://localhost:4200"
+
 // newServer monta a pilha real (handler -> service -> repositório em memória).
 // Os testes exercitam HTTP de ponta a ponta, sem DynamoDB.
-func newServer(t *testing.T, repo service.Repository) *httptest.Server {
+func newServer(t *testing.T, repo service.EventRepository) *httptest.Server {
 	t.Helper()
 	svc := service.New(repo, func() time.Time { return now })
-	srv := httptest.NewServer(New(svc, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	srv := httptest.NewServer(New(svc, slog.New(slog.NewTextHandler(io.Discard, nil)), allowedOrigin))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -260,8 +263,8 @@ func TestSummary(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("status = %d", resp.StatusCode)
 		}
-		s := decode[service.Summary](t, resp)
-		if s.Month != "2026-12" || s.TotalEvents != 2 || s.TotalCostUSD != 0.2 {
+		s := decode[domain.Summary](t, resp)
+		if s.Month != "2026-12" || s.TotalEvents != 2 || s.TotalCostUSD != domain.MicroUSDFromFloat(0.2) {
 			t.Errorf("resumo = %+v, quer 2026-12 com 2 eventos e 0.2 usd", s)
 		}
 	})
@@ -271,7 +274,7 @@ func TestSummary(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("status = %d, quer 200", resp.StatusCode)
 		}
-		if s := decode[service.Summary](t, resp); s.TotalEvents != 0 {
+		if s := decode[domain.Summary](t, resp); s.TotalEvents != 0 {
 			t.Errorf("total_events = %d, quer 0", s.TotalEvents)
 		}
 	})
@@ -354,7 +357,7 @@ func (brokenRepo) Ping(context.Context) error { return errors.New("conexão recu
 func TestHealth(t *testing.T) {
 	tests := []struct {
 		name       string
-		repo       service.Repository
+		repo       service.EventRepository
 		wantStatus int
 	}{
 		{"banco acessível", repository.NewMemory(), http.StatusOK},
@@ -366,5 +369,106 @@ func TestHealth(t *testing.T) {
 				t.Errorf("status = %d, quer %d", resp.StatusCode, tt.wantStatus)
 			}
 		})
+	}
+}
+
+func TestCORS(t *testing.T) {
+	srv := newServer(t, repository.NewMemory())
+
+	tests := []struct {
+		name        string
+		method      string
+		origin      string
+		preflight   bool
+		wantStatus  int
+		wantAllowed bool
+	}{
+		{"origem permitida recebe o header", http.MethodGet, allowedOrigin, false, http.StatusOK, true},
+		{"preflight da origem permitida responde 204", http.MethodOptions, allowedOrigin, true, http.StatusNoContent, true},
+		{"outra origem não é liberada", http.MethodGet, "https://site-malicioso.example", false, http.StatusOK, false},
+		{"preflight de outra origem não é atendido", http.MethodOptions, "https://site-malicioso.example", true, http.StatusMethodNotAllowed, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, _ := http.NewRequest(tt.method, srv.URL+"/health", nil)
+			req.Header.Set("Origin", tt.origin)
+			if tt.preflight {
+				req.Header.Set("Access-Control-Request-Method", http.MethodGet)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+
+			if resp.StatusCode != tt.wantStatus {
+				t.Errorf("status = %d, quer %d", resp.StatusCode, tt.wantStatus)
+			}
+			got := resp.Header.Get("Access-Control-Allow-Origin")
+			if tt.wantAllowed && got != allowedOrigin {
+				t.Errorf("Access-Control-Allow-Origin = %q, quer %q", got, allowedOrigin)
+			}
+			if !tt.wantAllowed && got != "" {
+				t.Errorf("Access-Control-Allow-Origin = %q, não deveria existir (nunca *)", got)
+			}
+		})
+	}
+}
+
+func TestRequestID(t *testing.T) {
+	srv := newServer(t, repository.NewMemory())
+
+	t.Run("gera um id quando o cliente não manda", func(t *testing.T) {
+		if id := get(t, srv, "/health").Header.Get("X-Request-ID"); len(id) != 32 {
+			t.Errorf("X-Request-ID = %q, quer 32 caracteres hex", id)
+		}
+	})
+
+	t.Run("reaproveita o id válido do cliente", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/health", nil)
+		req.Header.Set("X-Request-ID", "abc-123")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if id := resp.Header.Get("X-Request-ID"); id != "abc-123" {
+			t.Errorf("X-Request-ID = %q, quer abc-123", id)
+		}
+	})
+
+	t.Run("troca um id inválido do cliente", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/health", nil)
+		req.Header.Set("X-Request-ID", "linha\tcom\tlixo para o log")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if id := resp.Header.Get("X-Request-ID"); len(id) != 32 {
+			t.Errorf("X-Request-ID = %q, quer um id novo de 32 caracteres", id)
+		}
+	})
+}
+
+type failingRepo struct{ *repository.Memory }
+
+func (failingRepo) ListByDeveloper(context.Context, string, int, string) ([]domain.Event, string, error) {
+	return nil, "", errors.New("dynamodb: AccessDeniedException: segredo interno")
+}
+
+// Um 500 não pode vazar o erro cru (ex.: do AWS SDK); só uma mensagem
+// genérica com o request_id para cruzar com o log.
+func TestErroInternoNaoVazaDetalhes(t *testing.T) {
+	resp := get(t, newServer(t, failingRepo{repository.NewMemory()}), "/developers/alice/events")
+
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("status = %d, quer 500", resp.StatusCode)
+	}
+	id := resp.Header.Get("X-Request-ID")
+	body := decode[errorResponse](t, resp)
+	if len(body.Errors) != 1 || strings.Contains(body.Errors[0].Message, "AccessDenied") ||
+		!strings.Contains(body.Errors[0].Message, id) {
+		t.Errorf("corpo do 500 = %+v; quer mensagem genérica com o request_id %s", body, id)
 	}
 }

@@ -35,7 +35,7 @@ describe('EventComposer', () => {
     el.querySelector('form')!.dispatchEvent(new Event('submit'));
     await fixture.whenStable();
 
-    const req = http.expectOne('/api/events');
+    const req = http.expectOne('http://localhost:8080/events');
     req.flush(
       {
         errors: [
@@ -59,7 +59,7 @@ describe('EventComposer', () => {
     el.querySelector('form')!.dispatchEvent(new Event('submit'));
     await fixture.whenStable();
 
-    const req = http.expectOne('/api/events');
+    const req = http.expectOne('http://localhost:8080/events');
     const created: UsageEvent = {
       event_id: req.request.body.event_id,
       developer_id: 'bruno',

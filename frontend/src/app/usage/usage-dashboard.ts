@@ -11,7 +11,7 @@ import { UsageApi } from './usage-api';
 import { UsageEvent } from './usage.models';
 
 const RECENT_EVENTS_LIMIT = 10;
-const QUICK_DEVELOPERS = ['alice', 'bruno', 'carla'] as const;
+const QUICK_DEVELOPERS = ['dev-123', 'dev-456', 'dev-789'] as const;
 
 @Component({
   selector: 'app-usage-dashboard',

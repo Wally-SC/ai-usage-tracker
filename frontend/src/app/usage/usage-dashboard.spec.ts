@@ -64,11 +64,11 @@ describe('UsageDashboard', () => {
     await fixture.whenStable();
   }
 
-  const summaryUrl = (dev: string, month = '2026-12') => `/api/developers/${dev}/summary?month=${month}`;
+  const summaryUrl = (dev: string, month = '2026-12') => `http://localhost:8080/developers/${dev}/summary?month=${month}`;
   const eventsUrl = (dev: string, nextToken?: string) =>
     nextToken
-      ? `/api/developers/${dev}/events?limit=10&next_token=${nextToken}`
-      : `/api/developers/${dev}/events?limit=10`;
+      ? `http://localhost:8080/developers/${dev}/events?limit=10&next_token=${nextToken}`
+      : `http://localhost:8080/developers/${dev}/events?limit=10`;
 
   it('começa no estado inicial com a busca desabilitada', () => {
     expect(el.textContent).toContain('Informe um developer');
@@ -111,18 +111,18 @@ describe('UsageDashboard', () => {
     monthInput.dispatchEvent(new Event('input'));
     await fixture.whenStable();
 
-    const aliceChip = Array.from(el.querySelectorAll<HTMLButtonElement>('.chip')).find(
-      (btn) => btn.textContent?.trim() === 'alice',
+    const devChip = Array.from(el.querySelectorAll<HTMLButtonElement>('.chip')).find(
+      (btn) => btn.textContent?.trim() === 'dev-123',
     )!;
-    aliceChip.click();
+    devChip.click();
     await fixture.whenStable();
 
-    http.expectOne(summaryUrl('alice')).flush(summary);
-    http.expectOne(eventsUrl('alice')).flush({ items: events });
+    http.expectOne(summaryUrl('dev-123')).flush({ ...summary, developer_id: 'dev-123' });
+    http.expectOne(eventsUrl('dev-123')).flush({ items: events });
     await fixture.whenStable();
 
-    expect(aliceChip.classList.contains('active')).toBe(true);
-    expect(el.querySelector('app-summary-cards')!.textContent).toContain('alice');
+    expect(devChip.classList.contains('active')).toBe(true);
+    expect(el.querySelector('app-summary-cards')!.textContent).toContain('dev-123');
   });
 
   it('pagina eventos recentes usando next_token e trata erro ao carregar mais', async () => {
@@ -172,7 +172,7 @@ describe('UsageDashboard', () => {
     composer!.querySelector('form')!.dispatchEvent(new Event('submit'));
     await fixture.whenStable();
 
-    const postReq = http.expectOne('/api/events');
+    const postReq = http.expectOne('http://localhost:8080/events');
     expect(postReq.request.method).toBe('POST');
     postReq.flush(
       {
