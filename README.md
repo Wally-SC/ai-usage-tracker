@@ -31,7 +31,14 @@ cd api && go test ./... && go vet ./...     # backend
 cd frontend && npx ng test                  # frontend (Vitest)
 ```
 
-Os testes do backend não precisam de Docker: rodam a pilha real (handler → service) sobre um repositório em memória com a mesma semântica do DynamoDB.
+Os testes do backend não precisam de Docker: rodam a pilha real (handler → service) sobre um repositório em memória. Que o repositório em memória se comporta como o DynamoDB é garantido por um **teste de contrato** (`internal/repository/contract_test.go`): o mesmo conjunto de casos roda contra as duas implementações. Contra o DynamoDB ele só roda com um endpoint definido:
+
+```bash
+docker compose up -d localstack
+cd api && DYNAMODB_ENDPOINT=http://localhost:4566 go test -run TestDynamoContract ./internal/repository/
+```
+
+No CI ele roda sempre, no job `smoke`.
 
 ### Atalhos (Makefile)
 
@@ -65,7 +72,7 @@ cd frontend && npm start                # http://localhost:4200, com proxy /api 
 
 ## API
 
-Todo erro usa o mesmo formato: `{"errors":[{"field":"...","message":"..."}]}`.
+Todo erro usa o mesmo formato: `{"errors":[{"field":"...","message":"..."}]}`. Isso inclui rota inexistente (404), método errado (405, com header `Allow`) e body acima de 1 MiB (413).
 
 ### `POST /events`
 
@@ -88,13 +95,13 @@ curl -X POST localhost:8080/events -d '{
 
 Regras de validação:
 - `event_id`: UUID. É guardado em minúsculas, então a mesma UUID em maiúsculas conta como duplicada.
-- `developer_id`: obrigatório. Espaços nas pontas são removidos.
+- `developer_id`: obrigatório. Espaços nas pontas são removidos. As consultas aplicam a mesma regra: `GET /developers/%20alice/events` encontra `alice`.
 - `tool`: `devin`, `copilot` ou `bedrock`.
 - `quantity`: maior que 0.
-- `cost_usd`: maior ou igual a 0. Os dois campos numéricos são obrigatórios: ausente é diferente de zero.
+- `cost_usd`: maior ou igual a 0. Os dois campos numéricos são obrigatórios: ausente (ou `null`) é diferente de zero.
 - `timestamp`: ISO-8601 com fuso (perfil RFC 3339), sem estar no futuro. É guardado em UTC.
 
-Se um campo vem com tipo errado (ex.: `"quantity": "dez"`), a resposta informa esse campo e também os erros dos outros campos.
+O body é decodificado campo a campo: cada campo com tipo errado (ex.: `"quantity": "dez"`) gera o seu próprio erro, junto com os erros de regra dos outros campos. Decodificar direto na struct não serviria: o `encoding/json` reporta só o primeiro erro de tipo e deixa o campo numérico valendo 0, que passaria em `cost_usd >= 0`. Body que não é um objeto JSON, ou com conteúdo depois do objeto, responde 400 com `field: "body"`.
 
 Exemplo de 400:
 
@@ -108,14 +115,14 @@ Exemplo de 400:
 
 ### `GET /developers/{id}/events?limit=20&next_token=...`
 
-Lista do mais recente para o mais antigo. `limit` tem padrão 20 e precisa estar entre 1 e 100; fora disso a resposta é 400, sem ajuste silencioso. Quando há mais páginas, a resposta traz um `next_token` opaco para passar na próxima chamada.
+Lista do mais recente para o mais antigo. `limit` tem padrão 20 e precisa estar entre 1 e 100; fora disso a resposta é 400, sem ajuste silencioso. Quando há mais páginas, a resposta traz um `next_token` opaco para passar na próxima chamada. O token só vem quando existe mesmo outra página: o repositório pede `limit + 1` itens ao DynamoDB, porque com `Limit = N` exato o Dynamo devolve `LastEvaluatedKey` mesmo sem sobrar nada.
 
 ```json
 {"events":[{"event_id":"...","tool":"bedrock","timestamp":"2026-12-11T09:00:00Z", "...": "..."}],
  "next_token":"MjAyNi0xMi0xMFQwOTow..."}
 ```
 
-Respostas: 404 se o developer não tem nenhum evento; 400 se `limit` ou `next_token` forem inválidos (os dois erros vêm juntos).
+Respostas: 404 se o developer não tem nenhum evento; 400 se `developer_id` (só espaços), `limit` ou `next_token` forem inválidos (os erros vêm juntos).
 
 ### `GET /developers/{id}/summary?month=2026-12`
 
@@ -173,7 +180,7 @@ O `next_token` é o `sk` do último item (`LastEvaluatedKey`) em base64url. O `p
 ## Decisões
 
 - **Camadas:** o `handler` só traduz HTTP. O `service` concentra validação, resumo e erros de domínio (`ErrNotFound`, `ErrDuplicate`) e declara a interface `Repository` de que precisa. O `repository` isola o DynamoDB. O service não importa o aws-sdk.
-- **Repositório em memória:** é uma segunda implementação de `Repository`, com a mesma semântica (ordem, cursor, duplicidade). Os testes usam ela em vez de mocks.
+- **Repositório em memória:** é uma segunda implementação de `Repository`, com a mesma semântica (ordem, cursor, duplicidade, filtro do mês), garantida pelo teste de contrato. Os testes usam ela em vez de mocks.
 - **Relógio injetado:** `service.New(repo, time.Now)`. Os testes fixam "agora" para testar "timestamp no futuro" e "mês corrente" de forma determinística.
 - **Somas com float arredondadas em 6 casas**, para o resumo não mostrar `0.30000000000000004`.
 - **Logs JSON** (`log/slog`) com método, rota, status e duração. Erros 500 vão completos para o log e genéricos para o cliente.
@@ -190,14 +197,14 @@ O `next_token` é o `sk` do último item (`LastEvaluatedKey`) em base64url. O `p
 API_URL=http://outra:8080 ./scripts/seed.sh
 ```
 
-- **18 eventos válidos:** 3 developers (`alice`, `bruno`, `carla`), as 3 ferramentas, no mês corrente e no anterior.
+- **21 eventos válidos:** 3 developers (`alice`, `bruno`, `carla`), as 3 ferramentas, no mês corrente e no anterior.
 - **3 eventos inválidos**, que devem voltar 400: ferramenta desconhecida; `quantity` zero com custo negativo; UUID inválido + developer vazio + timestamp no futuro.
 
-Os timestamps são **relativos à data de execução** (1 a 50 dias atrás). Assim o mês corrente sempre tem dados, não importa quando o projeto for rodado, e nada cai no futuro. Os `event_id` são fixos: rodar de novo devolve 409 e não duplica nada. O script termina com código ≠ 0 se algum status vier diferente do esperado.
+Os timestamps são **relativos à data de execução** (de horas a 50 dias atrás), então nada cai no futuro. Três eventos, um por developer, ficam presos ao mês corrente: ficam algumas horas atrás, mas nunca antes de 00:00 UTC do dia 1. Assim o mês corrente tem dados mesmo se o seed rodar no primeiro dia do mês. Os `event_id` são fixos: rodar de novo devolve 409 e não duplica nada. O script termina com código ≠ 0 se algum status vier diferente do esperado.
 
 ## Frontend
 
-Uma tela: campos de developer e mês, cards de resumo, tabela por ferramenta e os 10 eventos mais recentes.
+Uma tela: campos de developer e mês, cards de resumo, tabela por ferramenta e os 10 últimos eventos. Cards e tabela respeitam o mês escolhido; os últimos eventos são de todos os meses, e a tela diz isso no título da tabela.
 
 | Arquivo (`src/app/usage/`) | Papel |
 |---|---|
@@ -218,7 +225,7 @@ Decisões:
 
 ## O que faltou / próximos passos
 
-- Não há teste de integração automatizado do repositório Dynamo contra o LocalStack. A verificação foi manual, com curl, e está registrada acima.
+- Um `developer_id` com `/` não funciona pelo nginx: o `proxy_pass` com URI repassa o caminho já decodificado, e o `%2F` vira `/`. A API direta (porta 8080) funciona. A correção seria restringir os caracteres de `developer_id` ou usar `rewrite` no nginx.
 - A tela não pagina os eventos recentes: mostra os 10 últimos, embora a API já ofereça `next_token`.
 - Sem especificação OpenAPI (diferencial opcional).
 

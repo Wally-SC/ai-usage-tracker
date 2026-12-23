@@ -24,33 +24,39 @@ type Handler struct {
 
 func New(svc *service.Service, log *slog.Logger) http.Handler {
 	h := &Handler{svc: svc, log: log}
+	routes := []struct {
+		method, path string
+		handle       http.HandlerFunc
+	}{
+		{http.MethodPost, "/events", h.createEvent},
+		{http.MethodGet, "/developers/{id}/events", h.listEvents},
+		{http.MethodGet, "/developers/{id}/summary", h.summary},
+		{http.MethodGet, "/health", h.health},
+	}
+
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /events", h.createEvent)
-	mux.HandleFunc("GET /developers/{id}/events", h.listEvents)
-	mux.HandleFunc("GET /developers/{id}/summary", h.summary)
-	mux.HandleFunc("GET /health", h.health)
+	for _, rt := range routes {
+		mux.HandleFunc(rt.method+" "+rt.path, rt.handle)
+		// O padrão com método é mais específico e ganha. Este, sem método,
+		// só pega os outros métodos e responde 405 no formato JSON da API
+		// (o 405 padrão do ServeMux é texto puro).
+		mux.HandleFunc(rt.path, methodNotAllowed(rt.method))
+	}
+	mux.HandleFunc("/", notFound)
 	return h.logRequests(mux)
 }
 
 func (h *Handler) createEvent(w http.ResponseWriter, r *http.Request) {
-	var in service.EventInput
-	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&in)
-
-	// Com tipo errado num campo, o encoding/json preenche os outros campos e
-	// devolve o primeiro erro de tipo. Seguimos para validar o resto e
-	// responder todos os erros juntos.
-	var typeErr *json.UnmarshalTypeError
+	in, err := decodeEventInput(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	var tooLarge *http.MaxBytesError
 	switch {
-	case errors.As(err, &typeErr):
-		field := typeErr.Field
-		if field == "" {
-			field = "body"
-		}
-		in.TypeErrors = []service.FieldError{{Field: field, Message: "tipo inválido"}}
+	case errors.As(err, &tooLarge):
+		writeErrors(w, http.StatusRequestEntityTooLarge, service.FieldError{
+			Field: "body", Message: "corpo maior que o limite de 1 MiB",
+		})
+		return
 	case err != nil:
-		h.writeError(w, r, &service.ValidationError{Errors: []service.FieldError{
-			{Field: "body", Message: "JSON inválido ou ausente"},
-		}})
+		writeErrors(w, http.StatusBadRequest, service.FieldError{Field: "body", Message: err.Error()})
 		return
 	}
 
@@ -102,21 +108,36 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 	var verr *service.ValidationError
 	switch {
 	case errors.As(err, &verr):
-		writeJSON(w, http.StatusBadRequest, errorResponse{Errors: verr.Errors})
+		writeErrors(w, http.StatusBadRequest, verr.Errors...)
 	case errors.Is(err, service.ErrDuplicate):
-		writeJSON(w, http.StatusConflict, errorResponse{Errors: []service.FieldError{
-			{Field: "event_id", Message: "já existe um evento com este event_id"},
-		}})
+		writeErrors(w, http.StatusConflict, service.FieldError{
+			Field: "event_id", Message: "já existe um evento com este event_id",
+		})
 	case errors.Is(err, service.ErrNotFound):
-		writeJSON(w, http.StatusNotFound, errorResponse{Errors: []service.FieldError{
-			{Field: "developer_id", Message: "nenhum evento encontrado para este developer"},
-		}})
+		writeErrors(w, http.StatusNotFound, service.FieldError{
+			Field: "developer_id", Message: "nenhum evento encontrado para este developer",
+		})
 	default:
 		h.log.ErrorContext(r.Context(), "erro interno", "method", r.Method, "path", r.URL.Path, "error", err)
-		writeJSON(w, http.StatusInternalServerError, errorResponse{Errors: []service.FieldError{
-			{Message: "erro interno"},
-		}})
+		writeErrors(w, http.StatusInternalServerError, service.FieldError{Message: "erro interno"})
 	}
+}
+
+func methodNotAllowed(allowed string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Allow", allowed)
+		writeErrors(w, http.StatusMethodNotAllowed, service.FieldError{
+			Message: "método " + r.Method + " não permitido; use " + allowed,
+		})
+	}
+}
+
+func notFound(w http.ResponseWriter, _ *http.Request) {
+	writeErrors(w, http.StatusNotFound, service.FieldError{Message: "rota não encontrada"})
+}
+
+func writeErrors(w http.ResponseWriter, status int, errs ...service.FieldError) {
+	writeJSON(w, status, errorResponse{Errors: errs})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

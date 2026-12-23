@@ -109,7 +109,10 @@ func (d *Dynamo) ListByDeveloper(ctx context.Context, developerID string, limit 
 		KeyConditionExpression:    aws.String("pk = :pk"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{":pk": pk},
 		ScanIndexForward:          aws.Bool(false), // sk decrescente = mais recente primeiro
-		Limit:                     aws.Int32(int32(limit)),
+		// Um item a mais: com Limit=N exato, o Dynamo devolve LastEvaluatedKey
+		// mesmo quando não sobra nada, e o cliente ganharia um next_token que
+		// leva a uma página vazia. O item extra diz se há mesmo outra página.
+		Limit: aws.Int32(int32(limit + 1)),
 	}
 	if cursor != "" {
 		if !validSortKey(cursor) {
@@ -130,11 +133,16 @@ func (d *Dynamo) ListByDeveloper(ctx context.Context, developerID string, limit 
 		return nil, "", err
 	}
 
-	var next string
-	if sk, ok := out.LastEvaluatedKey["sk"].(*types.AttributeValueMemberS); ok {
-		next = sk.Value
+	if len(events) > limit {
+		events = events[:limit]
+		return events, sortKey(events[limit-1]), nil
 	}
-	return events, next, nil
+	// Menos itens que o pedido, mas com LastEvaluatedKey: a Query parou no
+	// teto de 1 MB por chamada, então pode haver mais.
+	if sk, ok := out.LastEvaluatedKey["sk"].(*types.AttributeValueMemberS); ok {
+		return events, sk.Value, nil
+	}
+	return events, "", nil
 }
 
 // ListByDeveloperInMonth funciona porque o sk começa com o timestamp em UTC:

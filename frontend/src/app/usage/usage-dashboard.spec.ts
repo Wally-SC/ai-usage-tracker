@@ -83,6 +83,7 @@ describe('UsageDashboard', () => {
     expect(cards[0].textContent).toContain('US$');
     expect(el.querySelector('app-tool-table')!.textContent).toContain('Copilot');
     expect(el.querySelectorAll('app-recent-events tbody tr')).toHaveLength(1);
+    expect(el.querySelector('app-recent-events caption')!.textContent).toContain('todos os meses');
   });
 
   it('trata 404 como estado vazio, não como erro', async () => {

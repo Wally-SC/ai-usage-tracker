@@ -7,7 +7,7 @@ import { UsageEvent } from './usage.models';
   selector: 'app-recent-events',
   template: `
     <table>
-      <caption>Eventos recentes</caption>
+      <caption>Últimos eventos <span class="hint">(todos os meses)</span></caption>
       <thead>
         <tr>
           <th scope="col">Data</th>
@@ -31,6 +31,7 @@ import { UsageEvent } from './usage.models';
   styles: `
     table { width: 100%; border-collapse: collapse; background: #fff; }
     caption { text-align: left; font-weight: 600; padding-bottom: .5rem; }
+    .hint { font-weight: 400; color: #475467; }
     th, td { padding: .5rem .75rem; border-bottom: 1px solid #eaecf0; text-align: left; }
     .num { text-align: right; font-variant-numeric: tabular-nums; }
   `,

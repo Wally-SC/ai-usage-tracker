@@ -1,13 +1,14 @@
 #!/bin/sh
-# Popula a API com eventos de exemplo: 18 válidos (3 developers, 3 ferramentas,
+# Popula a API com eventos de exemplo: 21 válidos (3 developers, 3 ferramentas,
 # mês corrente e anterior) e 3 inválidos, que devem voltar 400.
 #
 # Uso: ./scripts/seed.sh            (API em http://localhost:8080)
 #      API_URL=http://api:8080 ./scripts/seed.sh
 #
-# Os timestamps são relativos a "agora" (1 a 50 dias atrás), então o mês
-# corrente sempre tem dados e nada cai no futuro. Os event_id são fixos:
-# rodar de novo devolve 409 e não duplica nada.
+# Os timestamps são relativos a "agora" (de horas a 50 dias atrás), então
+# nada cai no futuro. Três eventos ficam presos ao mês corrente mesmo se o
+# script rodar no dia 1 (iso_this_month). Os event_id são fixos: rodar de
+# novo devolve 409 e não duplica nada.
 set -eu
 
 API_URL="${API_URL:-http://localhost:8080}"
@@ -23,11 +24,32 @@ until curl -fsS "$API_URL/health" >/dev/null 2>&1; do
   sleep 1
 done
 
-# iso_ago DIAS HORAS -> timestamp UTC de DIAS dias e HORAS horas atrás.
+# iso_secs_ago SEGUNDOS -> timestamp UTC de SEGUNDOS atrás.
 # GNU/busybox usam "date -d @epoch"; BSD/macOS usa "date -r epoch".
-iso_ago() {
-  epoch=$(( $(date +%s) - $1 * 86400 - $2 * 3600 ))
+iso_secs_ago() {
+  epoch=$(( $(date +%s) - $1 ))
   date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$epoch" +%Y-%m-%dT%H:%M:%SZ
+}
+
+# iso_ago DIAS HORAS -> timestamp UTC de DIAS dias e HORAS horas atrás.
+iso_ago() {
+  iso_secs_ago $(( $1 * 86400 + $2 * 3600 ))
+}
+
+# Segundos desde 00:00 UTC do dia 1 do mês corrente. ${x#0} tira o zero à
+# esquerda, porque "08" seria lido como octal inválido na aritmética do shell.
+seconds_into_month() {
+  set -- $(date -u "+%d %H %M %S")
+  echo $(( (${1#0} - 1) * 86400 + ${2#0} * 3600 + ${3#0} * 60 + ${4#0} ))
+}
+
+# iso_this_month HORAS -> HORAS atrás, mas nunca antes do início do mês
+# corrente. Garante dados no mês corrente mesmo rodando no dia 1.
+iso_this_month() {
+  ago=$(( $1 * 3600 ))
+  max=$(seconds_into_month)
+  [ "$ago" -gt "$max" ] && ago=$max
+  iso_secs_ago "$ago"
 }
 
 ok=0
@@ -53,6 +75,13 @@ event() {
     "$1" "$2" "$3" "$4" "$5" "$(iso_ago "$6" "$7")")"
 }
 
+# event_this_month N DEV TOOL QUANTITY COST HORAS
+event_this_month() {
+  send "$2 $3 no mês corrente" 201 "$(printf \
+    '{"event_id":"a0000000-0000-4000-8000-%012d","developer_id":"%s","tool":"%s","quantity":%s,"cost_usd":%s,"timestamp":"%s"}' \
+    "$1" "$2" "$3" "$4" "$5" "$(iso_this_month "$6")")"
+}
+
 echo "eventos válidos:"
 event  1 alice copilot  120  0.48    1 2
 event  2 alice copilot  300  1.20    3 5
@@ -72,6 +101,11 @@ event 15 carla bedrock  9000 0.54   12 6
 event 16 carla copilot  150  0.60   38 2
 event 17 carla devin      1  2.25   42 3
 event 18 carla bedrock 30000 1.80   50 1
+
+# Um evento por developer garantidamente no mês corrente (ver iso_this_month).
+event_this_month 19 alice bedrock  8000 0.48 2
+event_this_month 20 bruno copilot   60 0.24 3
+event_this_month 21 carla devin      1 2.25 4
 
 echo "eventos inválidos (devem voltar 400):"
 send "tool desconhecida" 400 \

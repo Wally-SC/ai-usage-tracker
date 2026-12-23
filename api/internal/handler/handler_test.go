@@ -100,9 +100,41 @@ func TestCreateEvent(t *testing.T) {
 			wantFields: []string{"quantity", "event_id"},
 		},
 		{
+			// Antes, o segundo campo com tipo errado sumia: o encoding/json o
+			// deixava valendo 0, que passa em cost_usd >= 0.
+			name:       "dois campos com tipo errado geram dois erros",
+			body:       `{"event_id":"` + uuidN(1) + `","developer_id":"a","tool":"devin","quantity":"dez","cost_usd":"abc","timestamp":"2026-12-01T10:00:00Z"}`,
+			wantStatus: http.StatusBadRequest,
+			wantFields: []string{"quantity", "cost_usd"},
+		},
+		{
+			name:       "null em campo numérico conta como ausente",
+			body:       `{"event_id":"` + uuidN(1) + `","developer_id":"a","tool":"devin","quantity":1,"cost_usd":null,"timestamp":"2026-12-01T10:00:00Z"}`,
+			wantStatus: http.StatusBadRequest,
+			wantFields: []string{"cost_usd"},
+		},
+		{
 			name:       "JSON malformado",
 			body:       `{"event_id":`,
 			wantStatus: http.StatusBadRequest,
+			wantFields: []string{"body"},
+		},
+		{
+			name:       "conteúdo depois do objeto JSON",
+			body:       eventJSON(uuidN(1), "alice", "devin", "2026-12-01T10:00:00Z", 1) + ` lixo`,
+			wantStatus: http.StatusBadRequest,
+			wantFields: []string{"body"},
+		},
+		{
+			name:       "body que não é objeto",
+			body:       `[1,2]`,
+			wantStatus: http.StatusBadRequest,
+			wantFields: []string{"body"},
+		},
+		{
+			name:       "body acima de 1 MiB",
+			body:       `{"developer_id":"` + strings.Repeat("a", maxBodyBytes) + `"}`,
+			wantStatus: http.StatusRequestEntityTooLarge,
 			wantFields: []string{"body"},
 		},
 	}
@@ -257,6 +289,59 @@ func TestSummary(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if resp := get(t, srv, tt.path); resp.StatusCode != tt.wantStatus {
 				t.Errorf("status = %d, quer %d", resp.StatusCode, tt.wantStatus)
+			}
+		})
+	}
+}
+
+func TestDeveloperIDComEspacosNaURL(t *testing.T) {
+	srv := newServer(t, repository.NewMemory())
+	post(t, srv, eventJSON(uuidN(1), " alice ", "devin", "2026-12-01T10:00:00Z", 1))
+
+	for _, path := range []string{"/developers/%20alice%20/events", "/developers/%20alice/summary?month=2026-12"} {
+		if resp := get(t, srv, path); resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s = %d; quer 200 (gravado como \"alice\")", path, resp.StatusCode)
+		}
+	}
+
+	resp := get(t, srv, "/developers/%20/summary?month=abc")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("developer só com espaços: status %d, quer 400", resp.StatusCode)
+	}
+	if got := errorFields(t, resp); strings.Join(got, ",") != "developer_id,month" {
+		t.Errorf("campos com erro = %v, quer developer_id e month juntos", got)
+	}
+}
+
+func TestRotasForaDoContratoRespondemJSON(t *testing.T) {
+	srv := newServer(t, repository.NewMemory())
+
+	tests := []struct {
+		method, path string
+		wantStatus   int
+		wantAllow    string
+	}{
+		{http.MethodGet, "/events", http.StatusMethodNotAllowed, "POST"},
+		{http.MethodDelete, "/developers/alice/events", http.StatusMethodNotAllowed, "GET"},
+		{http.MethodGet, "/nao-existe", http.StatusNotFound, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
+			req, _ := http.NewRequest(tt.method, srv.URL+tt.path, nil)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+
+			if resp.StatusCode != tt.wantStatus {
+				t.Fatalf("status = %d, quer %d", resp.StatusCode, tt.wantStatus)
+			}
+			if got := resp.Header.Get("Allow"); got != tt.wantAllow {
+				t.Errorf("Allow = %q, quer %q", got, tt.wantAllow)
+			}
+			if body := decode[errorResponse](t, resp); len(body.Errors) != 1 {
+				t.Errorf("corpo deveria ter 1 erro no formato da API, veio %+v", body)
 			}
 		})
 	}

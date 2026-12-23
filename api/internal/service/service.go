@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -28,6 +29,10 @@ type Repository interface {
 	ListByDeveloperInMonth(ctx context.Context, developerID, month string) ([]Event, error)
 	Ping(ctx context.Context) error
 }
+
+// As consultas aparam o developer_id do mesmo jeito que a gravação (ValidateEvent),
+// para " alice" na URL achar o que foi gravado como "alice".
+var errDeveloperRequired = FieldError{Field: "developer_id", Message: "é obrigatório"}
 
 type EventPage struct {
 	Events    []Event `json:"events"`
@@ -59,7 +64,11 @@ func (s *Service) CreateEvent(ctx context.Context, in EventInput) (Event, error)
 // se ambos vierem errados. O next_token é o cursor do repositório em base64:
 // para o cliente ele é opaco.
 func (s *Service) ListEvents(ctx context.Context, developerID, limitParam, nextToken string) (EventPage, error) {
+	developerID = strings.TrimSpace(developerID)
 	var errs []FieldError
+	if developerID == "" {
+		errs = append(errs, errDeveloperRequired)
+	}
 
 	limit, err := parseLimit(limitParam)
 	if err != nil {
@@ -103,11 +112,19 @@ func (s *Service) ListEvents(ctx context.Context, developerID, limitParam, nextT
 // ErrNotFound só se o developer não tem nenhum evento: um mês sem uso de um
 // developer conhecido é um resumo zerado, não um 404.
 func (s *Service) MonthlySummary(ctx context.Context, developerID, month string) (Summary, error) {
+	developerID = strings.TrimSpace(developerID)
+	var errs []FieldError
+	if developerID == "" {
+		errs = append(errs, errDeveloperRequired)
+	}
 	if month == "" {
 		month = s.now().UTC().Format(monthLayout)
 	}
 	if _, err := time.Parse(monthLayout, month); err != nil {
-		return Summary{}, invalid("month", "deve estar no formato AAAA-MM, ex.: 2026-12")
+		errs = append(errs, FieldError{Field: "month", Message: "deve estar no formato AAAA-MM, ex.: 2026-12"})
+	}
+	if len(errs) > 0 {
+		return Summary{}, &ValidationError{Errors: errs}
 	}
 
 	events, err := s.repo.ListByDeveloperInMonth(ctx, developerID, month)

@@ -52,6 +52,15 @@ jobs:
           code=$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq seed)")
           echo "seed terminou com código $code"
           test "$code" = "0"
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: api/go.mod
+          cache-dependency-path: api/go.sum
+      - name: contrato do repositório contra o DynamoDB do LocalStack
+        working-directory: api
+        env:
+          DYNAMODB_ENDPOINT: http://localhost:4566
+        run: go test -count=1 -run TestDynamoContract -v ./internal/repository/
       - name: health e resumo pelo nginx do frontend
         run: |
           curl -fsS http://localhost:4200/api/health
