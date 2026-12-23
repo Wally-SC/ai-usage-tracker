@@ -24,6 +24,7 @@ export class UsageDashboard {
   private readonly api = inject(UsageApi);
   private request?: Subscription;
   private loadMoreRequest?: Subscription;
+  private lastQuery?: { developerId: string; month: string };
 
   protected readonly quickDevelopers = QUICK_DEVELOPERS;
   protected readonly developerId = signal('');
@@ -54,6 +55,18 @@ export class UsageDashboard {
     this.developerId.set(dev);
     if (this.month() !== '') {
       this.loadDashboard(dev, this.month());
+    }
+  }
+
+  protected retry(): void {
+    if (this.lastQuery) {
+      this.loadDashboard(this.lastQuery.developerId, this.lastQuery.month);
+      return;
+    }
+    const dev = this.developerId().trim();
+    const month = this.month();
+    if (dev && month) {
+      this.loadDashboard(dev, month);
     }
   }
 
@@ -92,7 +105,7 @@ export class UsageDashboard {
             return;
           }
           const seen = new Set(latest.events.map((e) => e.event_id));
-          const appended = page.events.filter((e) => !seen.has(e.event_id));
+          const appended = page.items.filter((e) => !seen.has(e.event_id));
           this.state.set({
             ...latest,
             events: [...latest.events, ...appended],
@@ -123,6 +136,7 @@ export class UsageDashboard {
   }
 
   private loadDashboard(developerId: string, month: string): void {
+    this.lastQuery = { developerId, month };
     // Cancela buscas anteriores ainda em andamento para uma resposta antiga
     // não sobrescrever a nova.
     this.request?.unsubscribe();
@@ -137,7 +151,7 @@ export class UsageDashboard {
         this.state.set({
           status: 'success',
           summary,
-          events: page.events,
+          events: page.items,
           nextToken: page.next_token,
           loadMore: { status: 'idle' },
         }),

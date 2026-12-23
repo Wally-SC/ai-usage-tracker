@@ -7,14 +7,14 @@ import { MonthlySummary, UsageEvent } from './usage.models';
 const summary: MonthlySummary = {
   developer_id: 'alice',
   month: '2026-12',
-  total_events: 2,
-  total_quantity: 15,
   total_cost_usd: 1.5,
-  by_tool: [
-    { tool: 'devin', events: 0, quantity: 0, cost_usd: 0 },
-    { tool: 'copilot', events: 2, quantity: 15, cost_usd: 1.5 },
-    { tool: 'bedrock', events: 0, quantity: 0, cost_usd: 0 },
-  ],
+  total_events: 2,
+  by_tool: {
+    devin: { events: 0, quantity: 0, cost_usd: 0 },
+    copilot: { events: 2, quantity: 15, cost_usd: 1.5 },
+    bedrock: { events: 0, quantity: 0, cost_usd: 0 },
+  },
+  last_activity: '2026-12-10T09:00:00Z',
 };
 
 const events: UsageEvent[] = [
@@ -81,13 +81,13 @@ describe('UsageDashboard', () => {
     expect(el.querySelector('[role="status"]')?.textContent).toContain('Carregando');
 
     http.expectOne(summaryUrl('alice')).flush(summary);
-    http.expectOne(eventsUrl('alice')).flush({ events });
+    http.expectOne(eventsUrl('alice')).flush({ items: events });
   });
 
   it('renderiza cards, tabela por ferramenta e eventos no sucesso', async () => {
     await searchFor('alice');
     http.expectOne(summaryUrl('alice')).flush(summary);
-    http.expectOne(eventsUrl('alice')).flush({ events });
+    http.expectOne(eventsUrl('alice')).flush({ items: events });
     await fixture.whenStable();
 
     const cards = el.querySelectorAll('app-summary-cards li');
@@ -95,6 +95,11 @@ describe('UsageDashboard', () => {
     expect(cards[0].textContent).toContain('US$');
     expect(el.querySelector('app-tool-table')!.textContent).toContain('Copilot');
     expect(el.querySelector('app-tool-table')!.textContent).toContain('100%');
+    // Quantidade sempre com a unidade da ferramenta, e sem card de quantidade total.
+    expect(el.querySelector('app-tool-table')!.textContent).toContain('15 requisições');
+    expect(el.querySelector('app-recent-events')!.textContent).toContain('10 requisições');
+    expect(el.querySelector('app-summary-cards')!.textContent).toContain('Última atividade');
+    expect(el.querySelector('app-summary-cards')!.textContent).not.toContain('Quantidade');
     expect(el.querySelectorAll('app-recent-events tbody tr')).toHaveLength(1);
     expect(el.querySelector('app-recent-events caption')!.textContent).toContain('todos os meses');
     expect(el.querySelector('button.load-more')).toBeNull();
@@ -113,7 +118,7 @@ describe('UsageDashboard', () => {
     await fixture.whenStable();
 
     http.expectOne(summaryUrl('alice')).flush(summary);
-    http.expectOne(eventsUrl('alice')).flush({ events });
+    http.expectOne(eventsUrl('alice')).flush({ items: events });
     await fixture.whenStable();
 
     expect(aliceChip.classList.contains('active')).toBe(true);
@@ -123,7 +128,7 @@ describe('UsageDashboard', () => {
   it('pagina eventos recentes usando next_token e trata erro ao carregar mais', async () => {
     await searchFor('alice');
     http.expectOne(summaryUrl('alice')).flush(summary);
-    http.expectOne(eventsUrl('alice')).flush({ events, next_token: 'cursor-1' });
+    http.expectOne(eventsUrl('alice')).flush({ items: events, next_token: 'cursor-1' });
     await fixture.whenStable();
 
     const loadMoreBtn = el.querySelector<HTMLButtonElement>('button.load-more')!;
@@ -142,7 +147,7 @@ describe('UsageDashboard', () => {
 
     el.querySelector<HTMLButtonElement>('button.load-more')!.click();
     await fixture.whenStable();
-    http.expectOne(eventsUrl('alice', 'cursor-1')).flush({ events: [secondPageEvent] });
+    http.expectOne(eventsUrl('alice', 'cursor-1')).flush({ items: [secondPageEvent] });
     await fixture.whenStable();
 
     expect(el.querySelectorAll('app-recent-events tbody tr')).toHaveLength(2);
@@ -183,7 +188,7 @@ describe('UsageDashboard', () => {
     await fixture.whenStable();
 
     http.expectOne(summaryUrl('alice', '2026-12')).flush(summary);
-    http.expectOne(eventsUrl('alice')).flush({ events });
+    http.expectOne(eventsUrl('alice')).flush({ items: events });
     await fixture.whenStable();
 
     expect(el.querySelector('app-summary-cards')).not.toBeNull();
@@ -199,7 +204,7 @@ describe('UsageDashboard', () => {
     expect(el.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it('mostra as mensagens da API no estado de erro', async () => {
+  it('mostra as mensagens da API no estado de erro e permite tentar novamente no 503', async () => {
     await searchFor('alice');
     http
       .expectOne(summaryUrl('alice'))
@@ -209,20 +214,40 @@ describe('UsageDashboard', () => {
 
     const alert = el.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain('month: formato inválido');
+
+    await searchFor('alice');
+    http.expectOne(summaryUrl('alice')).flush({ status: 'unavailable' }, { status: 503, statusText: 'Service Unavailable' });
+    http.expectOne(eventsUrl('alice'));
+    await fixture.whenStable();
+
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('503');
+    el.querySelector<HTMLButtonElement>('button.retry-btn')!.click();
+    await fixture.whenStable();
+
+    http.expectOne(summaryUrl('alice')).flush(summary);
+    http.expectOne(eventsUrl('alice')).flush({ items: events });
+    await fixture.whenStable();
+
+    expect(el.querySelector('app-recent-events')!.textContent).toContain('11111111');
   });
 
   it('mostra mensagem de mês sem uso quando o developer existe mas não usou no mês', async () => {
     await searchFor('alice');
     http.expectOne(summaryUrl('alice')).flush({
       ...summary,
-      total_events: 0,
-      total_quantity: 0,
       total_cost_usd: 0,
-      by_tool: summary.by_tool.map((t) => ({ ...t, events: 0, quantity: 0, cost_usd: 0 })),
+      total_events: 0,
+      by_tool: {
+        devin: { events: 0, quantity: 0, cost_usd: 0 },
+        copilot: { events: 0, quantity: 0, cost_usd: 0 },
+        bedrock: { events: 0, quantity: 0, cost_usd: 0 },
+      },
+      last_activity: null,
     });
-    http.expectOne(eventsUrl('alice')).flush({ events });
+    http.expectOne(eventsUrl('alice')).flush({ items: events });
     await fixture.whenStable();
 
     expect(el.querySelector('app-tool-table')!.textContent).toContain('Nenhum uso registrado neste mês');
+    expect(el.querySelector('app-summary-cards')!.textContent).toContain('Sem atividade no mês');
   });
 });

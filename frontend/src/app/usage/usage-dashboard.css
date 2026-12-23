@@ -242,3 +242,21 @@ button:focus-visible {
   margin: 0.5rem 0 0;
   padding-left: 1.25rem;
 }
+
+.retry-btn {
+  margin-top: 0.85rem;
+  padding: 0.45rem 1rem;
+  border: 1px solid #feb2b2;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #822727;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.retry-btn:hover {
+  background: #fffafa;
+  border-color: #c53030;
+}

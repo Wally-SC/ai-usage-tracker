@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 
-import { formatNumber, formatPercent, formatUsd, toolLabel } from './format';
-import { ToolSummary } from './usage.models';
+import { formatNumber, formatPercent, formatQuantity, formatUsd, toolLabel } from './format';
+import { Tool, TOOLS, ToolSummary } from './usage.models';
 
 @Component({
   selector: 'app-tool-table',
@@ -170,12 +170,15 @@ import { ToolSummary } from './usage.models';
   `,
 })
 export class ToolTable {
-  readonly byTool = input.required<ToolSummary[]>();
+  readonly byTool = input.required<Record<Tool, ToolSummary>>();
 
-  protected readonly hasUsage = computed(() => this.byTool().some((t) => t.events > 0));
+  // A API devolve um objeto; a tabela segue a ordem fixa de TOOLS.
+  private readonly items = computed(() => TOOLS.map((tool) => ({ tool, ...this.byTool()[tool] })));
+
+  protected readonly hasUsage = computed(() => this.items().some((t) => t.events > 0));
 
   protected readonly rows = computed(() => {
-    const items = this.byTool();
+    const items = this.items();
     const totalCost = items.reduce((sum, item) => sum + item.cost_usd, 0);
     const totalEvents = items.reduce((sum, item) => sum + item.events, 0);
 
@@ -192,7 +195,7 @@ export class ToolTable {
         label: toolLabel(t.tool),
         badgeClass: `tool-${t.tool}`,
         events: formatNumber(t.events),
-        quantity: formatNumber(t.quantity),
+        quantity: formatQuantity(t.quantity, t.tool),
         cost: formatUsd(t.cost_usd),
         sharePercent: Math.round(ratio * 1000) / 10,
         shareLabel: formatPercent(ratio),

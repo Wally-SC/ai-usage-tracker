@@ -22,10 +22,14 @@ describe('UsageApi', () => {
     const summary: MonthlySummary = {
       developer_id: 'ana maria',
       month: '2026-12',
-      total_events: 1,
-      total_quantity: 10,
       total_cost_usd: 0.5,
-      by_tool: [],
+      total_events: 1,
+      by_tool: {
+        devin: { events: 0, quantity: 0, cost_usd: 0 },
+        copilot: { events: 1, quantity: 10, cost_usd: 0.5 },
+        bedrock: { events: 0, quantity: 0, cost_usd: 0 },
+      },
+      last_activity: '2026-12-10T09:00:00Z',
     };
 
     const result = firstValueFrom(api.getSummary('ana maria', '2026-12'));
@@ -38,12 +42,12 @@ describe('UsageApi', () => {
 
   it('busca eventos recentes com limit e next_token quando informado', async () => {
     const first = firstValueFrom(api.getRecentEvents('alice', 10));
-    http.expectOne('/api/developers/alice/events?limit=10').flush({ events: [], next_token: 'tok1' });
-    expect(await first).toEqual({ events: [], next_token: 'tok1' });
+    http.expectOne('/api/developers/alice/events?limit=10').flush({ items: [], next_token: 'tok1' });
+    expect(await first).toEqual({ items: [], next_token: 'tok1' });
 
     const second = firstValueFrom(api.getRecentEvents('alice', 10, 'tok1'));
-    http.expectOne('/api/developers/alice/events?limit=10&next_token=tok1').flush({ events: [] });
-    expect(await second).toEqual({ events: [] });
+    http.expectOne('/api/developers/alice/events?limit=10&next_token=tok1').flush({ items: [] });
+    expect(await second).toEqual({ items: [] });
   });
 
   it('envia POST /events para registrar novo evento', async () => {

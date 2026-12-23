@@ -2,6 +2,7 @@
 
 export type Tool = 'devin' | 'copilot' | 'bedrock';
 
+// Ordem de exibição das ferramentas (a API devolve by_tool como objeto).
 export const TOOLS: readonly Tool[] = ['devin', 'copilot', 'bedrock'];
 
 export interface UsageEvent {
@@ -23,12 +24,11 @@ export interface CreateEventRequest {
 }
 
 export interface EventPage {
-  events: UsageEvent[];
+  items: UsageEvent[];
   next_token?: string;
 }
 
 export interface ToolSummary {
-  tool: Tool;
   events: number;
   quantity: number;
   cost_usd: number;
@@ -37,10 +37,12 @@ export interface ToolSummary {
 export interface MonthlySummary {
   developer_id: string;
   month: string;
-  total_events: number;
-  total_quantity: number;
   total_cost_usd: number;
-  by_tool: ToolSummary[];
+  total_events: number;
+  // Sem total de quantity: cada ferramenta mede numa unidade diferente.
+  by_tool: Record<Tool, ToolSummary>;
+  // Evento mais recente do mês (UTC); null quando o mês não tem eventos.
+  last_activity: string | null;
 }
 
 export interface ApiFieldError {

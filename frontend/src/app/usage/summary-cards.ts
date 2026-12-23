@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 
-import { formatMonthLabel, formatNumber, formatUsd } from './format';
-import { MonthlySummary } from './usage.models';
+import { formatDateTime, formatMonthLabel, formatNumber, formatUsd } from './format';
+import { MonthlySummary, TOOLS } from './usage.models';
 
 @Component({
   selector: 'app-summary-cards',
@@ -95,7 +95,7 @@ export class SummaryCards {
 
   protected readonly cards = computed(() => {
     const s = this.summary();
-    const activeTools = s.by_tool.filter((t) => t.events > 0).length;
+    const activeTools = TOOLS.filter((tool) => s.by_tool[tool].events > 0).length;
     const avgCost = s.total_events > 0 ? formatUsd(s.total_cost_usd / s.total_events) : formatUsd(0);
 
     return [
@@ -108,13 +108,14 @@ export class SummaryCards {
       {
         label: 'Eventos',
         value: formatNumber(s.total_events),
-        detail: `${activeTools} de ${s.by_tool.length} ferramentas ativas`,
+        detail: `${activeTools} de ${TOOLS.length} ferramentas ativas`,
         highlight: false,
       },
       {
-        label: 'Quantidade',
-        value: formatNumber(s.total_quantity),
-        detail: 'Tokens, requisições ou sessões',
+        // Não há card de quantidade total: somaria ACUs, requisições e tokens.
+        label: 'Última atividade',
+        value: s.last_activity ? formatDateTime(s.last_activity) : 'Sem atividade no mês',
+        detail: 'Evento mais recente do mês',
         highlight: false,
       },
     ];

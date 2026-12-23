@@ -81,6 +81,7 @@
           <li>{{ message }}</li>
         }
       </ul>
+      <button type="button" class="retry-btn" (click)="retry()">Tentar novamente</button>
     </div>
   } @else if (current.status === 'success') {
     <app-summary-cards [summary]="current.summary" />

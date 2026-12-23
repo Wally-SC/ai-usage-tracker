@@ -71,9 +71,12 @@ cd api && DYNAMODB_ENDPOINT=http://localhost:4566 go test -run TestDynamoContrac
 
 | Comando | Faz |
 |---|---|
+| `make help` | Lista os comandos disponíveis |
 | `make up` | Sobe tudo (`docker compose up --build`) |
 | `make reset` | Derruba e apaga os dados, para subir do zero |
-| `make test` | `gofmt`, `go vet`, `go test` e `ng test` |
+| `make test` | `gofmt`, `go vet`, `go test -race` e `ng test` |
+| `make test-integration` | Roda o contrato do DynamoDB contra o LocalStack (`:4566`) |
+| `make lint` | Verifica `gofmt`, `go vet` e build de produção do frontend |
 | `make seed` | Roda o seed de novo contra a API local |
 | `make logs` | Acompanha os logs JSON da API |
 
@@ -98,7 +101,8 @@ cd frontend && npm start                # http://localhost:4200, com proxy /api 
 
 | Job | O que roda |
 |---|---|
-| `api` | `gofmt` (falha se algo não estiver formatado), `go vet`, `go test` |
+| `api` | `gofmt` (falha se algo não estiver formatado), `go vet`, `go test -race` |
+| `openapi` | Valida YAML e presença das 4 rotas em `docs/openapi.yaml` |
 | `frontend` | `npm ci`, `ng test`, `ng build` |
 | `smoke` | `docker compose up` de verdade, espera o seed terminar com código 0, roda o **teste de contrato contra o LocalStack** e consulta `/health` e a listagem **pelo nginx** |
 
@@ -186,8 +190,8 @@ com `field: "body"`.
 Do mais recente para o mais antigo. `limit` tem padrão 20 e aceita de 1 a 100. Fora disso, responde 400.
 
 ```json
-{"events":[{"event_id":"…","developer_id":"alice","tool":"bedrock","quantity":1500,"cost_usd":0.2,
-            "timestamp":"2026-12-11T09:00:00Z"}],
+{"items":[{"event_id":"…","developer_id":"alice","tool":"bedrock","quantity":1500,"cost_usd":0.2,
+           "timestamp":"2026-12-11T09:00:00Z"}],
  "next_token":"MjAyNi0xMi0xMFQwOTow…"}
 ```
 
@@ -199,11 +203,15 @@ O `next_token` só aparece quando existe mesmo outra página (ver §5.4). Erros 
 Sem `month`, usa o mês corrente (UTC). Como o resumo é calculado: §6.
 
 ```json
-{"developer_id":"alice","month":"2026-12","total_events":2,"total_quantity":1510,"total_cost_usd":0.3,
- "by_tool":[{"tool":"devin","events":0,"quantity":0,"cost_usd":0},
-            {"tool":"copilot","events":1,"quantity":10,"cost_usd":0.1},
-            {"tool":"bedrock","events":1,"quantity":1500,"cost_usd":0.2}]}
+{"developer_id":"alice","month":"2026-12","total_cost_usd":0.3,"total_events":2,
+ "by_tool":{"bedrock":{"events":1,"quantity":1500,"cost_usd":0.2},
+            "copilot":{"events":1,"quantity":10,"cost_usd":0.1},
+            "devin":{"events":0,"quantity":0,"cost_usd":0}},
+ "last_activity":"2026-12-11T09:00:00Z"}
 ```
+
+Não existe total de `quantity`: cada ferramenta mede numa unidade (`devin` = ACUs, `copilot` = requisições,
+`bedrock` = tokens), e somar unidades diferentes não tem significado. Num mês sem eventos, `last_activity` é `null`.
 
 ### `GET /health`
 
@@ -326,14 +334,14 @@ outra página. O teste de contrato cobre esse caso e falha com o código antigo 
 1. **Valida** `month` (`AAAA-MM`). Vazio usa o mês corrente **em UTC**.
 2. **Busca** os eventos do mês com `begins_with(sk, "2026-12")`, seguindo `LastEvaluatedKey` até o fim, já que
    uma `Query` devolve no máximo 1 MB por chamada.
-3. **Soma** numa função pura (`service.Summarize`): contagem, quantidade e custo por ferramenta e no total.
+3. **Soma** numa função pura (`service.Summarize`): contagem, quantidade e custo **por ferramenta**; no total, só contagem e custo. A quantidade nunca é somada entre ferramentas, porque as unidades são diferentes (ACUs, requisições, tokens).
 4. **Arredonda** quantidade e custo em 6 casas, para o resumo não mostrar `0.30000000000000004` (0.1 + 0.2 em float).
-5. **Responde** sempre as três ferramentas em `by_tool`, mesmo zeradas, para o contrato ser estável.
+5. **Responde** sempre as três chaves em `by_tool` (`devin`, `copilot`, `bedrock`), mesmo zeradas, para o contrato ser estável, e `last_activity` com o evento mais recente do mês em UTC (`null` no mês vazio).
 
 | Situação | Resposta |
 |---|---|
 | Developer com eventos no mês | 200 com os totais |
-| Developer conhecido, mas sem eventos no mês | **200 com zeros**: "não usou em outubro" é uma resposta válida |
+| Developer conhecido, mas sem eventos no mês | **200 com zeros** e `last_activity: null`: "não usou em outubro" é uma resposta válida |
 | Developer sem nenhum evento | 404 |
 
 ---
@@ -343,7 +351,8 @@ outra página. O teste de contrato cobre esse caso e falha com o código antigo 
 Uma tela com:
 - campos de developer e mês, com atalhos para `alice`, `bruno` e `carla`;
 - formulário recolhível para registrar eventos (`POST /events`);
-- cards de resumo com média por evento;
+- cards de custo total (com média por evento), eventos e última atividade do mês;
+- quantidades sempre com a unidade da ferramenta (`ACUs`, `requisições`, `tokens`);
 - tabela por ferramenta com barra de participação;
 - histórico de eventos com **"Carregar mais eventos"** via `next_token`.
 
@@ -391,11 +400,11 @@ continua correto.
 | Camada | Arquivo | O que prova |
 |---|---|---|
 | Validação | `service/event_test.go` | Cada regra isolada, limites (custo 0 válido, timestamp exatamente "agora" válido), **acúmulo dos 6 erros** e normalização (UUID minúsculo, UTC, trim) |
-| Resumo | `service/summary_test.go` | Totais e quebra por ferramenta, 0.1 + 0.2 = 0.3, ferramentas zeradas presentes |
+| Resumo | `service/summary_test.go` | Totais e quebra por ferramenta, 0.1 + 0.2 = 0.3, `last_activity` em UTC, e o contrato JSON: `by_tool` objeto com as 3 chaves, `last_activity: null` no mês vazio e **sem** total de quantity |
 | HTTP ponta a ponta | `handler/handler_test.go` | A pilha real (handler → service → Memory): 201/400/404/405/409/413, dois campos com tipo errado, ordem decrescente, `limit` padrão e máximo, paginação sem repetição, mês corrente, mês sem uso, `/health` 200/503 |
-| **Contrato do repositório** | `repository/contract_test.go` | O **mesmo** conjunto de casos contra Memory e DynamoDB (LocalStack): duplicado não grava nada, ordem, `next_token` com limite exato, páginas sem repetição, cursor forjado e fronteiras do mês em UTC |
+| **Contrato do repositório** | `repository/contract_test.go` | O **mesmo** conjunto de casos contra Memory e DynamoDB (LocalStack): duplicado não grava nada, ordem, `next_token` com limite exato, páginas sem repetição, cursor forjado, fronteiras do mês em UTC e **8 escritas concorrentes** do mesmo `event_id` sob `-race` |
 | Service Angular | `usage-api.spec.ts` | URL e parâmetros (com `HttpTestingController`), `next_token`, `POST /events`, propagação do 404 |
-| Tela | `usage-dashboard.spec.ts` | O que renderiza em cada estado: inicial, carregando, sucesso, atalhos, paginação, vazio (404), erro (400) e mês sem uso |
+| Tela | `usage-dashboard.spec.ts` | O que renderiza em cada estado: inicial, carregando, sucesso, atalhos, paginação, vazio (404), erro (400 e 503 + "Tentar novamente") e mês sem uso |
 | Registro de evento | `event-composer.spec.ts` | Envio do formulário e tratamento da resposta |
 
 **Sem mocks:** os testes de handler usam o repositório em memória, que é uma implementação real da interface.
@@ -417,6 +426,7 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 |---|---|
 | 21 válidos | 3 developers (`alice`, `bruno`, `carla`), as 3 ferramentas, mês corrente e anterior |
 | 3 inválidos (400) | Ferramenta desconhecida; `quantity` 0 com custo negativo; UUID inválido + developer vazio + timestamp no futuro |
+| 1 duplicado explícito (409) | Reenvio do `event_id` 1 com outro `developer_id` e `timestamp` para provar idempotência já na primeira execução |
 
 - **Timestamps relativos à data de execução** (de horas a 50 dias atrás): nada cai no futuro, não importa quando o
   projeto for rodado.
@@ -459,11 +469,19 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 
 | Item | Estado | Como eu faria |
 |---|---|---|
-| Documentação OpenAPI | Não feita | `openapi.yaml` com os 4 endpoints e o envelope de erro, validado no CI |
 | `developer_id` com `/` pelo nginx | O `proxy_pass` com URI repassa o caminho já decodificado, e `%2F` vira `/`. Direto na API (:8080) funciona | Restringir os caracteres de `developer_id` na validação, ou `rewrite` no nginx repassando a URI original |
 | Resumo em volume alto | Lê todos os eventos do mês | Contadores por mês atualizados na mesma transação da escrita, ou DynamoDB Streams + agregação assíncrona |
 | Autenticação | Inexistente | Token no gateway; o `developer_id` viria do token, não do corpo |
 | Valores monetários | `float64` arredondado | Micro-dólares inteiros (`int64`) de ponta a ponta |
+
+### Roteiro sugerido para os 15 minutos da apresentação
+
+| Tempo | Bloco | O que mostrar |
+|---|---|---|
+| ~2 min | Visão geral | Arquitetura em 3 camadas (`handler` → `service` → `repository`) + subida com `docker compose up --build` |
+| ~5 min | Demonstração ao vivo | Abrir `:4200`, consultar `alice`/`bruno`, registrar novo evento (`POST /events`), testar `400` e `409` no `curl`/seed |
+| ~5 min | Decisões técnicas | Chaves `pk`/`sk` em UTC com 9 casas sem `Scan`, trava transacional do `409`, `limit + 1`, teste de contrato e estados com signals |
+| ~3 min | Aprendizados e evoluções | O que foi novo (DynamoDB/Angular/LocalStack), trade-offs e evoluções para produção (§12 e §13) |
 
 ---
 
@@ -481,9 +499,8 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 | **Diferenciais:** 409 por `event_id` | §5.3 |
 | Paginação com `next_token` e "carregar mais" | §5.4, §7 |
 | Logs JSON · graceful shutdown · multi-stage | §4 |
-| CI · Makefile | §1 |
-| Testes de integração com LocalStack | §9 (teste de contrato) |
-| OpenAPI | Pendente (§13) |
+| CI · Makefile · OpenAPI (`docs/openapi.yaml`) | §1 e `docs/openapi.yaml` |
+| Testes de integração + concorrência com LocalStack | §9 (`contract_test.go`) |
 
 ---
 

@@ -27,6 +27,18 @@ export const formatPercent = (ratio: number): string => percent.format(ratio);
 export const formatDateTime = (iso: string): string => dateTime.format(new Date(iso));
 export const toolLabel = (tool: Tool): string => toolLabels[tool];
 
+// Cada ferramenta mede o consumo numa unidade própria; por isso quantidades
+// de ferramentas diferentes nunca são somadas.
+const toolUnits: Record<Tool, string> = {
+  devin: 'ACUs',
+  copilot: 'requisições',
+  bedrock: 'tokens',
+};
+
+export const toolUnit = (tool: Tool): string => toolUnits[tool];
+export const formatQuantity = (quantity: number, tool: Tool): string =>
+  `${number.format(quantity)} ${toolUnits[tool]}`;
+
 export const formatMonthLabel = (month: string): string => {
   const [year, m] = month.split('-').map(Number);
   if (!year || !m || m < 1 || m > 12) {

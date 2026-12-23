@@ -35,7 +35,7 @@ type Repository interface {
 var errDeveloperRequired = FieldError{Field: "developer_id", Message: "é obrigatório"}
 
 type EventPage struct {
-	Events    []Event `json:"events"`
+	Items     []Event `json:"items"`
 	NextToken string  `json:"next_token,omitempty"`
 }
 
@@ -101,7 +101,7 @@ func (s *Service) ListEvents(ctx context.Context, developerID, limitParam, nextT
 		events = []Event{} // serializa como [] e não null
 	}
 
-	page := EventPage{Events: events}
+	page := EventPage{Items: events}
 	if next != "" {
 		page.NextToken = base64.RawURLEncoding.EncodeToString([]byte(next))
 	}

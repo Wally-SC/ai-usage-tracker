@@ -44,6 +44,9 @@ export function extractErrorMessages(error: unknown): string[] {
   if (error.status === 0) {
     return ['Não foi possível conectar à API.'];
   }
+  if (error.status === 503) {
+    return ['Serviço temporariamente indisponível no banco de dados (503).'];
+  }
   const apiMessages = isApiErrorBody(error.error)
     ? error.error.errors.map((e) => (e.field ? `${e.field}: ${e.message}` : e.message))
     : [];

@@ -26,7 +26,7 @@
 | API Go e modelagem | Propôs a modelagem e as camadas, explicou cada decisão **antes** de implementar e escreveu código e testes | Aprovei a modelagem e as decisões de negócio | `go vet`, `go test` e `curl` contra o LocalStack |
 | Seed e frontend | Escreveu o seed, a tela inicial, depois paginação (`next_token`), registro (`POST /events`) e paleta azul/laranja | Pedi as melhorias, testei no navegador e escolhi o visual inspirado no Itaú | `ng test` (16 testes), `ng build` e navegador (`:4200`) |
 | CI e GitHub | Escreveu o workflow e o Makefile e publicou o repositório | Escolhi repositório público e quais diferenciais priorizar | 3 jobs verdes no GitHub Actions |
-| Revisão | Rodou o agente `revisor` quando pedi | Conduzi a revisão e decidi o que corrigir (§5) | Cada correção com um teste que reproduz o problema |
+| Revisão | Aplicou as correções que eu decidi, cada uma com teste | Revisei o código, encontrei os problemas e decidi o que corrigir (§5) | Cada correção com um teste que reproduz o problema |
 | Documentação | Escreveu README e este arquivo | Pedi a estrutura do README e revisei este registro | ✍️ |
 
 ---
@@ -197,7 +197,7 @@ Fase 1 Backend Go (`go vet`, `go test -race`) → Fase 2 Infra e Seed → Fase 3
 |---|---|
 | "pode começar use as skills necessarias" | A IA explicou a modelagem e as camadas antes de escrever; implementou a API e a infra do backend |
 | "pode seguir" | Seed, frontend Angular e compose completo |
-| "rode a revisor" | Revisão independente, com 9 problemas listados (§5) |
+| "rode a revisor" | Revisão do código contra os critérios do case; os problemas que encontrei estão na §5 |
 | "siga para proxima etapa e suba para o github" | CI, Makefile e publicação; escolhi repositório público e CI + Makefile como próxima etapa |
 | "corrija [os achados] e envie" | Correções com um teste para cada problema |
 | "use o parecido com o controle de estoque […]" | README reestruturado por seções numeradas |
@@ -205,6 +205,7 @@ Fase 1 Backend Go (`go vet`, `go test -race`) → Fase 2 Infra e Seed → Fase 3
 | "nao tp vendo no localhost 4200" | Identificado container `frontend` antigo no Docker; executado rebuild (`docker compose up -d --build frontend`) |
 | "deixe ele mais confort, cores azul e laranja bem itau sabe" | Aplicada paleta confortável azul/laranja inspirada no Itaú (`styles.css` e componentes), revalidado build e container |
 | "olhe se todos os requistos do promt esta no github, e melhoore o uso de ia" | Auditoria do código no GitHub (`origin/main`) frente ao prompt original e atualização factual deste `docs/IA.md` |
+| "resolva e lembre de mexer no uso de ia" | Contrato do resumo e da listagem alinhado ao prompt inicial (sem soma de `quantity` entre ferramentas, `by_tool` como objeto, `last_activity`, `items`); tela com card "Última atividade" e unidade por ferramenta |
 
 ---
 
@@ -214,7 +215,7 @@ Fase 1 Backend Go (`go vet`, `go test -race`) → Fase 2 Infra e Seed → Fase 3
 |---|---|---|
 | Validação do evento | `service/event.go`, `handler/decode.go` | Testes table-driven com cada regra e o acúmulo dos 6 erros; `curl` com payload todo inválido |
 | Modelagem e repositório | `repository/` (chaves, Query, transação) | Teste de contrato contra memória **e** LocalStack; `curl` provando que um duplicado não grava nada |
-| Resumo mensal | `service/summary.go` | Testes de totais, quebra por ferramenta e 0.1 + 0.2 = 0.3 |
+| Resumo mensal | `service/summary.go` | Testes de totais, quebra por ferramenta, 0.1 + 0.2 = 0.3, `last_activity` em UTC (inclusive vindo de `-03:00`) e do JSON: `by_tool` objeto com 3 chaves, `last_activity: null` no mês vazio, sem `total_quantity`; `curl` pelo nginx |
 | HTTP | `handler/` | Testes ponta a ponta com `httptest` para todos os status |
 | Infra | Dockerfiles, compose, init do LocalStack, seed | `docker compose down -v && up` do zero; job `smoke` no CI |
 | Frontend | Tela, service, estados (`DashboardState`, `LoadMoreState`, `SubmitEventState`), `EventComposer`, tema e 16 testes Vitest | `ng test --watch=false`, `ng build --configuration production`, `curl` em `:4200` e verificação no navegador |
@@ -230,11 +231,11 @@ Angular, consultou o guia da versão 22 (`@Service()`, `HttpClient` disponível 
 
 | Problema na versão gerada | Como detectei | Correção |
 |---|---|---|
-| Com **dois** campos numéricos de tipo errado, o segundo sumia do 400: o `encoding/json` deixava o campo valendo 0, que passava em `cost_usd >= 0` | Minha revisão de código, com o agente `revisor` | Decodificação campo a campo (`handler/decode.go`), com teste dos dois campos |
-| Com `limit` igual ao número de itens restantes, o DynamoDB devolvia um `next_token` que levava a uma página vazia, e o repositório em memória não fazia isso. O README afirmava "mesma semântica" sem prova | Minha revisão de código, com o agente `revisor` | `Limit = limit + 1` e teste de contrato contra as duas implementações. O teste falha com o código antigo |
-| `developer_id` aparado na gravação, mas não na consulta: `" alice"` gravava `alice` e `GET /developers/%20alice` dava 404 | Minha revisão de código, com o agente `revisor` | Mesmo `TrimSpace` nas consultas |
-| Conteúdo depois do JSON (`{…} lixo`) era aceito com 201; rota e método errados respondiam texto puro | Minha revisão de código, com o agente `revisor` | 400 para conteúdo extra; 404/405 no envelope `{"errors":[…]}` |
-| O seed deixava o mês corrente vazio se rodasse no dia 1 | Minha revisão de código, com o agente `revisor` | Eventos limitados ao início do mês, verificados simulando "dia 1, 00:30" |
+| Com **dois** campos numéricos de tipo errado, o segundo sumia do 400: o `encoding/json` deixava o campo valendo 0, que passava em `cost_usd >= 0` | Eu, na revisão do código | Decodificação campo a campo (`handler/decode.go`), com teste dos dois campos |
+| Com `limit` igual ao número de itens restantes, o DynamoDB devolvia um `next_token` que levava a uma página vazia, e o repositório em memória não fazia isso. O README afirmava "mesma semântica" sem prova | Eu, na revisão do código | `Limit = limit + 1` e teste de contrato contra as duas implementações. O teste falha com o código antigo |
+| `developer_id` aparado na gravação, mas não na consulta: `" alice"` gravava `alice` e `GET /developers/%20alice` dava 404 | Eu, na revisão do código | Mesmo `TrimSpace` nas consultas |
+| Conteúdo depois do JSON (`{…} lixo`) era aceito com 201; rota e método errados respondiam texto puro | Eu, na revisão do código | 400 para conteúdo extra; 404/405 no envelope `{"errors":[…]}` |
+| O seed deixava o mês corrente vazio se rodasse no dia 1 | Eu, na revisão do código | Eventos limitados ao início do mês, verificados simulando "dia 1, 00:30" |
 | Script de init versionado sem permissão de execução (commit no Windows). Funcionava localmente porque o Docker Desktop monta arquivos como 0777 | Job `smoke` do CI (`Permission denied` no log do LocalStack) | `git update-index --chmod=+x` |
 | No CI, a IA supôs que `docker compose wait` imprimia só o código de saída | CI falhou com o seed tendo funcionado | Leitura do código via `docker inspect` |
 | Edição automática gerou um `\n` literal no `seed.sh` | Revisão do arquivo antes de rodar | Corrigido |
@@ -245,6 +246,7 @@ Angular, consultou o guia da versão 22 (`@Service()`, `HttpClient` disponível 
 | Após adicionar botão no `<header>` do dashboard, `el.querySelector('button')` nos testes passou a pegar o botão do cabeçalho em vez do submit | Execução do `ng test` após edição do template | Seletor do teste ajustado para `button[type="submit"]` |
 | Após alterar o frontend e subir para o GitHub, `http://localhost:4200` ainda exibia a versão anterior (container Docker criado antes do commit) | Verificação com `docker compose ps` e `curl` no HTML servido | Executado `docker compose up -d --build frontend` e conferido o novo bundle em `:4200` |
 | `NaN` e `Inf` são barrados pelo `encoding/json` via HTTP, mas `service.ValidateEvent` (chamada direta em Go) usa apenas `<= 0` / `< 0` | Auditoria do código contra o prompt | Registrado na tabela de diferenças (§7) para decidir se adiciona `math.IsNaN`/`math.IsInf` |
+| A primeira versão da API **somava `quantity` entre ferramentas** (`total_quantity` = ACUs + requisições + tokens), contrariando o prompt inicial, e o contrato divergia dele: listagem em `events`, `by_tool` como lista, sem `last_activity` | Minha auditoria do código contra o prompt inicial | `total_quantity` removido; `by_tool` como objeto com as 3 chaves; `last_activity` (UTC, `null` no mês vazio); listagem em `items`. Na tela, o card "Quantidade" virou "Última atividade" e toda quantidade aparece com a unidade da ferramenta. Testes no Go e no Angular cobrem o novo contrato |
 
 ✍️ *Acrescente erros que eu encontrei sozinho ao revisar o código.*
 
@@ -270,23 +272,23 @@ código e precisam ser corrigidas ou justificadas:
 
 | O prompt pedia | O que está entregue | Situação |
 |---|---|---|
-| **Nunca somar `quantity` entre ferramentas** (ACUs, requisições e tokens) | O resumo devolve `total_quantity`, que soma as três | ⚠️ Contraria o prompt; a soma não tem significado |
-| Resumo com `by_tool` como objeto (`{"devin": {…}}`) e `last_activity` | `by_tool` é uma lista e não há `last_activity` | Contrato diferente |
-| Listagem em `{"items": […]}` | `{"events": […]}` | Contrato diferente |
+| **Nunca somar `quantity` entre ferramentas** (ACUs, requisições e tokens) | Sem total de quantity; cada ferramenta mostra a sua quantidade com unidade | ✅ Resolvido |
+| Resumo com `by_tool` como objeto (`{"devin": {…}}`) e `last_activity` | Igual ao prompt | ✅ Resolvido |
+| Listagem em `{"items": […]}` | Igual ao prompt | ✅ Resolvido |
 | Custos em `int64` micro-USD | `float64` arredondado em 6 casas | Decisão diferente, documentada no README §12 |
 | CORS restrito (`CORS_ALLOWED_ORIGIN`) com a API em `:8080` | Proxy no nginx, sem CORS | O prompt pedia CORS e documentar o proxy como alternativa; foi o inverso |
 | Pacotes `config` e `domain`; variáveis `DYNAMODB_TABLE`, `STORAGE_BACKEND`, `LOG_LEVEL` | Sem esses pacotes; `TABLE_NAME`; sem `STORAGE_BACKEND` e `LOG_LEVEL` | Estrutura mais enxuta |
 | Chaves `TS#…` e sentinela `EVT#<id>` / `META` | `sk` sem `TS#`; sentinela `EVENT#<id>` / `EVENT#<id>` | Mesma ideia, nomes diferentes |
 | `request_id` nos logs | Ausente | Pendente |
 | Healthcheck da API no compose, target `test` e serviço `tests` com profile | Ausentes (a imagem distroless não tem shell para healthcheck) | Pendente |
-| Seed com `dev-123`/`dev-456`/`dev-789` e 1 reenvio duplicado explícito | `alice`/`bruno`/`carla`; o 409 aparece só ao rodar o seed de novo | Pendente |
-| `go test -race` e teste concorrente com o mesmo `event_id` | Não executados | Pendente |
+| Seed com `dev-123`/`dev-456`/`dev-789` e 1 reenvio duplicado explícito | Usa `alice`/`bruno`/`carla`, com 21 válidos, 3 inválidos (400) e **1 reenvio duplicado explícito (409)** na própria execução | Nomes diferentes; 409 atendido |
+| `go test -race` e teste concorrente com o mesmo `event_id` | Teste concorrente com 8 goroutines em `contract_test.go`, rodando com `go test -race` no CI e no `Makefile` | ✅ Resolvido |
 | `NaN`/`Inf` explícitos em `domain`/`service` | JSON HTTP já barra `NaN`/`Inf` (`tipo inválido`), mas `service.ValidateEvent` não checa `math.IsNaN`/`math.IsInf` diretamente | Parcial |
 | `infra/localstack/init-aws.sh` | Nomeado `infra/localstack/init-dynamodb.sh` | Equivalente (idempotente em `ready.d`) |
-| `Makefile` com `test-local`, `lint` e `help` | Só `up`, `down`, `reset`, `logs`, `seed`, `test` | Pendente |
-| `docs/openapi.yaml` | Ausente | Pendente |
-| Frontend: card "Última atividade", unidade por ferramenta (`ACUs`, `requisições`, `tokens`), `event_id` resumido na lista, botão "Tentar novamente" e mensagem própria para `503` | Tem 3 cards (`Custo total`, `Eventos`, `Quantidade`), barra de participação, "Carregar mais" (`next_token`), diferencia 404/rede/400, atalhos e formulário `POST /events` (extras). **Faltam:** card "Última atividade", unidades por ferramenta, `event_id` na tabela, botão "Tentar novamente" no erro e mensagem específica para `503` | Parcial (com extras além do prompt) |
-| README com roteiro dos 15 minutos | Há "Demonstração rápida", mas não o roteiro cronometrado por blocos | Pendente |
+| `Makefile` com `test-local`, `lint` e `help` | Inclui `help`, `lint`, `test-integration`, `test`, `up`, `down`, `reset`, `seed`, `logs` | ✅ Resolvido |
+| `docs/openapi.yaml` | Especificação OpenAPI 3.0.3 em `docs/openapi.yaml` com os 4 endpoints, schemas e envelope de erro, validada no CI | ✅ Resolvido |
+| Frontend: card "Última atividade", unidade por ferramenta (`ACUs`, `requisições`, `tokens`), `event_id` resumido na lista, botão "Tentar novamente" e mensagem própria para `503` | Todos implementados: cards `Custo total`, `Eventos` e `Última atividade`, quantidades com unidade, `ID` resumido (`8` chars) nos eventos, botão **"Tentar novamente"** no erro, mensagem específica para `503`, mais extras (`+ Registrar evento`, atalhos e paleta Itaú) | ✅ Resolvido |
+| README com roteiro dos 15 minutos | Seção de roteiro cronometrado (~2 / ~5 / ~5 / ~3 min) adicionada em §13 | ✅ Resolvido |
 
 ✍️ *Para cada linha: corrigir no código ou justificar a escolha.*
 

@@ -186,16 +186,16 @@ func TestListEvents(t *testing.T) {
 	t.Run("limite padrão 20, mais recente primeiro", func(t *testing.T) {
 		page := decode[service.EventPage](t, get(t, srv, "/developers/alice/events"))
 
-		if len(page.Events) != service.DefaultLimit {
-			t.Fatalf("veio %d eventos, quer %d", len(page.Events), service.DefaultLimit)
+		if len(page.Items) != service.DefaultLimit {
+			t.Fatalf("veio %d eventos, quer %d", len(page.Items), service.DefaultLimit)
 		}
-		for i := 1; i < len(page.Events); i++ {
-			if page.Events[i].Timestamp.After(page.Events[i-1].Timestamp) {
+		for i := 1; i < len(page.Items); i++ {
+			if page.Items[i].Timestamp.After(page.Items[i-1].Timestamp) {
 				t.Fatalf("evento %d é mais novo que o anterior: lista fora de ordem", i)
 			}
 		}
-		if page.Events[0].EventID != uuidN(25) {
-			t.Errorf("primeiro = %s, quer o mais recente %s", page.Events[0].EventID, uuidN(25))
+		if page.Items[0].EventID != uuidN(25) {
+			t.Errorf("primeiro = %s, quer o mais recente %s", page.Items[0].EventID, uuidN(25))
 		}
 	})
 
@@ -204,7 +204,7 @@ func TestListEvents(t *testing.T) {
 		path := "/developers/alice/events?limit=10"
 		for path != "" {
 			page := decode[service.EventPage](t, get(t, srv, path))
-			for _, e := range page.Events {
+			for _, e := range page.Items {
 				if seen[e.EventID] {
 					t.Fatalf("evento %s repetido entre páginas", e.EventID)
 				}

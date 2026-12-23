@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -208,6 +210,38 @@ func runContract(t *testing.T, newRepo func(*testing.T) service.Repository) {
 		}
 		if len(got) != 2 {
 			t.Errorf("dezembro tem %d eventos (%v); quer 2 (02 e 03)", len(got), ids(got))
+		}
+	})
+
+	t.Run("escritas concorrentes com o mesmo event_id aceitam só uma", func(t *testing.T) {
+		repo := newRepo(t)
+		const workers = 8
+		var created, duplicates atomic.Int32
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				err := repo.Save(ctx, event(1, fmt.Sprintf("dev-%d", idx), base.Add(time.Duration(idx)*time.Minute)))
+				switch {
+				case err == nil:
+					created.Add(1)
+				case errors.Is(err, service.ErrDuplicate):
+					duplicates.Add(1)
+				default:
+					t.Errorf("worker %d: erro inesperado: %v", idx, err)
+				}
+			}(i)
+		}
+
+		close(start)
+		wg.Wait()
+
+		if created.Load() != 1 || duplicates.Load() != workers-1 {
+			t.Errorf("created=%d, duplicates=%d; quer 1 e %d", created.Load(), duplicates.Load(), workers-1)
 		}
 	})
 }

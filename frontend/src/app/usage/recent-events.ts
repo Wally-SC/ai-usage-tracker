@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
 
 import { LoadMoreState } from './dashboard-state';
-import { formatDateTime, formatNumber, formatUsd, toolLabel } from './format';
+import { formatDateTime, formatQuantity, formatUsd, toolLabel } from './format';
 import { UsageEvent } from './usage.models';
 
 @Component({
@@ -18,6 +18,7 @@ import { UsageEvent } from './usage.models';
             <tr>
               <th scope="col">Data</th>
               <th scope="col">Ferramenta</th>
+              <th scope="col">ID</th>
               <th scope="col" class="num">Quantidade</th>
               <th scope="col" class="num">Custo</th>
             </tr>
@@ -28,6 +29,9 @@ import { UsageEvent } from './usage.models';
                 <td>{{ row.when }}</td>
                 <td>
                   <span class="badge" [class]="row.badgeClass">{{ row.tool }}</span>
+                </td>
+                <td>
+                  <code class="event-id" [title]="row.id">{{ row.shortId }}</code>
                 </td>
                 <td class="num">{{ row.quantity }}</td>
                 <td class="num cost">{{ row.cost }}</td>
@@ -108,6 +112,14 @@ import { UsageEvent } from './usage.models';
     .num {
       text-align: right;
       font-variant-numeric: tabular-nums;
+    }
+    .event-id {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      background: var(--itau-blue-soft);
+      padding: 0.15rem 0.45rem;
+      border-radius: 5px;
     }
     .cost {
       font-weight: 600;
@@ -194,10 +206,11 @@ export class RecentEvents {
   protected readonly rows = computed(() =>
     this.events().map((e) => ({
       id: e.event_id,
+      shortId: e.event_id.slice(0, 8),
       when: formatDateTime(e.timestamp),
       tool: toolLabel(e.tool),
       badgeClass: `tool-${e.tool}`,
-      quantity: formatNumber(e.quantity),
+      quantity: formatQuantity(e.quantity, e.tool),
       cost: formatUsd(e.cost_usd),
     })),
   );

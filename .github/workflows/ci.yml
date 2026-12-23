@@ -20,7 +20,21 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -race ./...
+
+  openapi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: validar OpenAPI YAML e estrutura básica
+        run: |
+          ruby -ryaml -e '
+            doc = YAML.load_file("docs/openapi.yaml")
+            raise "versão openapi ausente" unless doc["openapi"]&.start_with?("3.")
+            expected = %w[/events /developers/{id}/events /developers/{id}/summary /health]
+            missing = expected - (doc["paths"]&.keys || [])
+            raise "rotas faltando na spec: #{missing}" unless missing.empty?
+          '
 
   frontend:
     runs-on: ubuntu-latest

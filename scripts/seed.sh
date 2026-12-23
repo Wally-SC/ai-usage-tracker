@@ -1,6 +1,6 @@
 #!/bin/sh
 # Popula a API com eventos de exemplo: 21 válidos (3 developers, 3 ferramentas,
-# mês corrente e anterior) e 3 inválidos, que devem voltar 400.
+# mês corrente e anterior), 3 inválidos (400) e 1 duplicado explícito (409).
 #
 # Uso: ./scripts/seed.sh            (API em http://localhost:8080)
 #      API_URL=http://api:8080 ./scripts/seed.sh
@@ -114,6 +114,10 @@ send "quantity zero e custo negativo" 400 \
   "{\"event_id\":\"b0000000-0000-4000-8000-000000000002\",\"developer_id\":\"bruno\",\"tool\":\"copilot\",\"quantity\":0,\"cost_usd\":-1,\"timestamp\":\"$(iso_ago 1 0)\"}"
 send "uuid inválido, sem developer, timestamp no futuro" 400 \
   '{"event_id":"nao-e-uuid","developer_id":"","tool":"devin","quantity":1,"cost_usd":1,"timestamp":"2999-01-01T00:00:00Z"}'
+
+echo "evento duplicado (deve voltar 409):"
+send "mesmo event_id com outro developer e timestamp" 409 \
+  "{\"event_id\":\"a0000000-0000-4000-8000-000000000001\",\"developer_id\":\"bob\",\"tool\":\"devin\",\"quantity\":1,\"cost_usd\":1,\"timestamp\":\"$(iso_ago 1 0)\"}"
 
 echo "ok: $ok  falhas: $fail"
 [ "$fail" -eq 0 ]
