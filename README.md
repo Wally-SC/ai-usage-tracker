@@ -56,6 +56,10 @@ Depois abra **http://localhost:4200** e escolha `dev-123`, `dev-456` ou `dev-789
 
 Verificado subindo do zero (`docker compose down -v && docker compose up --build`), e o CI faz o mesmo a cada push.
 
+Para preparar uma demonstração, `make demo` faz essa sequência inteira num comando: apaga os dados, sobe tudo,
+espera o seed terminar (e falha se ele não terminar em 0) e confere que a API, os dados e o frontend respondem.
+`make check` roda só a conferência, útil para confirmar que o ambiente continua de pé antes de apresentar.
+
 ### Testes
 
 ```bash
@@ -121,7 +125,10 @@ O pacote `internal/config` valida tudo no startup: com qualquer valor inválido 
 ## 2. Demonstração rápida
 
 Com o `docker compose up` rodando: um evento válido entra pela API e aparece na tela, e um inválido recebe 400.
-O mesmo pode ser feito pela própria tela, no botão **"+ Registrar evento"**.
+
+O evento válido também pode ser registrado pela própria tela, no botão **"+ Registrar evento"**. Já o evento
+inválido precisa ir por `curl`: os campos numéricos do formulário têm `min`, então o navegador barra `quantity = 0`
+antes de chamar a API. A validação que acumula todos os erros é do servidor, e é por `curl` que ela aparece.
 
 ```bash
 # 1. Evento válido (201). Gere um UUID novo a cada execução.
