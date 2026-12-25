@@ -129,7 +129,8 @@ const (
 // transactWithRetry repete a transação quando o DynamoDB a cancela por
 // TransactionConflict. O retryer padrão do SDK não repete esse caso (o código
 // não está na lista de erros repetíveis dele), então sem isto duas escritas
-// simultâneas do mesmo developer podem virar 500.
+// simultâneas do mesmo event_id podem virar 500. O conflito é por item: eventos
+// diferentes, mesmo do mesmo developer, gravam itens diferentes e não conflitam.
 //
 // Devolve domain.ErrDuplicate quando alguma condição falhou, que é o 409, e
 // nunca repete nesse caso: a trava EVT# já existe e repetir daria o mesmo.

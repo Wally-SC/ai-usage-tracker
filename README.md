@@ -425,8 +425,9 @@ continua correto.
 
 `developer_id` aceita até **100 caracteres** e `quantity` até **1e12**; acima disso a resposta é 400, junto com os
 demais erros. Não é preciosismo: a partition key é `DEV#<developer_id>` e o DynamoDB limita partition key a
-**2048 bytes**, e o tipo `Number` vai no máximo até ~**9,99e125**. Sem esses tetos a validação passava e o erro só
-aparecia no banco, virando 500 numa requisição que o cliente não teria como corrigir.
+**2048 bytes**, e o tipo `Number` vai no máximo até ~**9,99e125**. Sem esses tetos a validação deixava passar: no
+teste local por `curl` a resposta foi 201. No DynamoDB real, pelos limites documentados, o esperado é o banco
+recusar a escrita e a API responder 500, sem dizer ao cliente o que corrigir.
 
 ### Conflito de transação
 

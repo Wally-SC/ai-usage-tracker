@@ -271,7 +271,8 @@ components:
         cost_usd:
           type: number
           minimum: 0
-          # MaxCostUSD: acima disso a conversão a micro-USD estouraria o int64.
+          # MaxCostUSD: margem de segurança para a conversão a micro-USD em int64,
+          # cujo teto teórico seria ~9,2 trilhões de dólares.
           maximum: 1000000000
         timestamp:
           type: string
