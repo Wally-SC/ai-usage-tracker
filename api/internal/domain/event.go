@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type Tool string
@@ -18,6 +19,15 @@ const (
 
 // Tools lista as ferramentas aceitas, na ordem em que o resumo as apresenta.
 var Tools = []Tool{ToolDevin, ToolCopilot, ToolBedrock}
+
+// Limites de entrada. Sem eles, valores extremos passam pela validação e só
+// quebram no banco: a partition key é DEV#<developer_id> e o DynamoDB limita
+// partition key a 2048 bytes, e o tipo Number vai no máximo até ~9,99e125.
+// Validar aqui devolve 400 junto com os demais erros, em vez de 500.
+const (
+	MaxDeveloperIDLen = 100
+	MaxQuantity       = 1e12
+)
 
 type Event struct {
 	EventID     string    `json:"event_id"`
@@ -97,8 +107,11 @@ func ValidateEvent(in EventInput, now time.Time) (Event, []FieldError) {
 	if !uuidPattern.MatchString(e.EventID) {
 		add("event_id", "deve ser um UUID válido")
 	}
-	if e.DeveloperID == "" {
+	switch {
+	case e.DeveloperID == "":
 		add("developer_id", "é obrigatório")
+	case utf8.RuneCountInString(e.DeveloperID) > MaxDeveloperIDLen:
+		add("developer_id", "deve ter no máximo 100 caracteres")
 	}
 	if !isKnownTool(e.Tool) {
 		add("tool", "deve ser um de: devin, copilot, bedrock")
@@ -111,6 +124,8 @@ func ValidateEvent(in EventInput, now time.Time) (Event, []FieldError) {
 		add("quantity", "deve ser um número finito")
 	case *in.Quantity <= 0:
 		add("quantity", "deve ser maior que 0")
+	case *in.Quantity > MaxQuantity:
+		add("quantity", "deve ser no máximo 1000000000000")
 	default:
 		e.Quantity = *in.Quantity
 	}

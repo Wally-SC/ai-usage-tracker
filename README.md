@@ -421,6 +421,20 @@ Uma tela com:
 O 409 torna o `POST /events` **seguro para retry**: um cliente que reenviar após timeout recebe 409, e o resumo
 continua correto.
 
+### Limites de entrada
+
+`developer_id` aceita até **100 caracteres** e `quantity` até **1e12**; acima disso a resposta é 400, junto com os
+demais erros. Não é preciosismo: a partition key é `DEV#<developer_id>` e o DynamoDB limita partition key a
+**2048 bytes**, e o tipo `Number` vai no máximo até ~**9,99e125**. Sem esses tetos a validação passava e o erro só
+aparecia no banco, virando 500 numa requisição que o cliente não teria como corrigir.
+
+### Conflito de transação
+
+Duas escritas simultâneas nos mesmos itens fazem o DynamoDB cancelar a transação com motivo
+`TransactionConflict`. Isso não é erro de entrada nem duplicata, e o retryer padrão do SDK não repete esse código.
+Por isso o `Save` repete a transação até 3 vezes, com espera crescente e respeitando o cancelamento do contexto.
+Quando o motivo é `ConditionalCheckFailed` não há repetição: a trava `EVT#` já existe e a resposta é 409.
+
 ---
 
 ## 9. Estratégia de testes
@@ -500,6 +514,8 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 |---|---|---|
 | Resumo em volume alto | Lê todos os eventos do mês | Contadores por mês atualizados na mesma transação da escrita, ou DynamoDB Streams + agregação assíncrona |
 | Autenticação | Inexistente | Token no gateway; o `developer_id` viria do token, não do corpo |
+| URL da API no frontend | Valor padrão `http://localhost:8080` na fábrica do `API_BASE_URL` (trocável por provider, mas fixo no build) | Ler de configuração em tempo de execução: um `config.json` servido pelo nginx e buscado no bootstrap, ou substituição da variável na entrada do contêiner, para a mesma imagem servir qualquer ambiente |
+| Ingestão em lote | Um evento por requisição, uma transação cada | `POST /events` aceitando array, em transações de até 50 eventos (o teto de 100 itens dividido pela trava), com resultado por item: lote tudo-ou-nada faria um duplicado derrubar os demais |
 
 ### Roteiro sugerido para os 15 minutos da apresentação
 

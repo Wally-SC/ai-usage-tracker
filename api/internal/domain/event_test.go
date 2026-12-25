@@ -2,6 +2,7 @@ package domain
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -51,6 +52,17 @@ func TestValidateEvent(t *testing.T) {
 		{name: "custo NaN", edit: func(in *EventInput) { in.CostUSD = ptr(math.NaN()) }, wantFields: []string{"cost_usd"}},
 		{name: "custo -Inf", edit: func(in *EventInput) { in.CostUSD = ptr(math.Inf(-1)) }, wantFields: []string{"cost_usd"}},
 		{name: "custo acima do teto", edit: func(in *EventInput) { in.CostUSD = ptr(MaxCostUSD + 1) }, wantFields: []string{"cost_usd"}},
+		// Sem teto, estes dois passavam na validação e só quebravam no
+		// DynamoDB: partition key acima de 2048 bytes e número acima de
+		// ~9,99e125 são recusados pelo banco, o que viraria 500.
+		{name: "developer_id no limite é permitido", edit: func(in *EventInput) { in.DeveloperID = strings.Repeat("d", MaxDeveloperIDLen) }},
+		{name: "developer_id acima do limite", edit: func(in *EventInput) { in.DeveloperID = strings.Repeat("d", MaxDeveloperIDLen+1) }, wantFields: []string{"developer_id"}},
+		{name: "developer_id longo com espaços é aparado antes de medir", edit: func(in *EventInput) {
+			in.DeveloperID = "  " + strings.Repeat("d", MaxDeveloperIDLen) + "  "
+		}},
+		{name: "quantity no limite é permitida", edit: func(in *EventInput) { in.Quantity = ptr(MaxQuantity) }},
+		{name: "quantity acima do limite", edit: func(in *EventInput) { in.Quantity = ptr(MaxQuantity * 10) }, wantFields: []string{"quantity"}},
+		{name: "quantity 1e200", edit: func(in *EventInput) { in.Quantity = ptr(1e200) }, wantFields: []string{"quantity"}},
 		{name: "timestamp sem fuso", edit: func(in *EventInput) { in.Timestamp = "2026-12-10 09:30:00" }, wantFields: []string{"timestamp"}},
 		{name: "timestamp no futuro", edit: func(in *EventInput) { in.Timestamp = "2026-12-15T12:00:01Z" }, wantFields: []string{"timestamp"}},
 		{

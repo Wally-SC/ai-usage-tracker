@@ -79,15 +79,13 @@ func (d *Dynamo) Save(ctx context.Context, e domain.Event) error {
 	}
 	notExists := aws.String("attribute_not_exists(PK)")
 
-	_, err = d.client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+	err = transactWithRetry(ctx, d.client, &dynamodb.TransactWriteItemsInput{
 		TransactItems: []types.TransactWriteItem{
 			{Put: &types.Put{TableName: &d.table, Item: guard, ConditionExpression: notExists}},
 			{Put: &types.Put{TableName: &d.table, Item: item, ConditionExpression: notExists}},
 		},
 	})
-
-	var canceled *types.TransactionCanceledException
-	if errors.As(err, &canceled) && conditionFailed(canceled) {
+	if errors.Is(err, domain.ErrDuplicate) {
 		return domain.ErrDuplicate
 	}
 	if err != nil {
@@ -97,12 +95,69 @@ func (d *Dynamo) Save(ctx context.Context, e domain.Event) error {
 }
 
 func conditionFailed(e *types.TransactionCanceledException) bool {
+	return hasReason(e, "ConditionalCheckFailed")
+}
+
+// transactionConflict indica que outra transação mexia nos mesmos itens ao
+// mesmo tempo. Não é erro de entrada nem duplicata: a mesma escrita tende a
+// passar na tentativa seguinte.
+func transactionConflict(e *types.TransactionCanceledException) bool {
+	return hasReason(e, "TransactionConflict")
+}
+
+func hasReason(e *types.TransactionCanceledException, code string) bool {
 	for _, r := range e.CancellationReasons {
-		if aws.ToString(r.Code) == "ConditionalCheckFailed" {
+		if aws.ToString(r.Code) == code {
 			return true
 		}
 	}
 	return false
+}
+
+// transactWriter é a fatia do cliente do DynamoDB que a escrita usa. Declarada
+// aqui, em quem consome, para o teste da nova tentativa não precisar de um
+// DynamoDB de verdade.
+type transactWriter interface {
+	TransactWriteItems(ctx context.Context, in *dynamodb.TransactWriteItemsInput, optFns ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error)
+}
+
+const (
+	transactMaxAttempts = 3
+	transactRetryDelay  = 25 * time.Millisecond
+)
+
+// transactWithRetry repete a transação quando o DynamoDB a cancela por
+// TransactionConflict. O retryer padrão do SDK não repete esse caso (o código
+// não está na lista de erros repetíveis dele), então sem isto duas escritas
+// simultâneas do mesmo developer podem virar 500.
+//
+// Devolve domain.ErrDuplicate quando alguma condição falhou, que é o 409, e
+// nunca repete nesse caso: a trava EVT# já existe e repetir daria o mesmo.
+func transactWithRetry(ctx context.Context, w transactWriter, in *dynamodb.TransactWriteItemsInput) error {
+	for attempt := 1; ; attempt++ {
+		_, err := w.TransactWriteItems(ctx, in)
+		if err == nil {
+			return nil
+		}
+
+		var canceled *types.TransactionCanceledException
+		if !errors.As(err, &canceled) {
+			return err
+		}
+		if conditionFailed(canceled) {
+			return domain.ErrDuplicate
+		}
+		if !transactionConflict(canceled) || attempt >= transactMaxAttempts {
+			return err
+		}
+
+		// Espera crescente entre as tentativas, respeitando o cancelamento.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt) * transactRetryDelay):
+		}
+	}
 }
 
 func (d *Dynamo) ListByDeveloper(ctx context.Context, developerID string, limit int, cursor string) ([]domain.Event, string, error) {

@@ -257,15 +257,22 @@ components:
         developer_id:
           type: string
           minLength: 1
+          # Teto da partition key (DEV#<developer_id>): o DynamoDB limita
+          # partition key a 2048 bytes.
+          maxLength: 100
         tool:
           $ref: '#/components/schemas/Tool'
         quantity:
           type: number
           exclusiveMinimum: true
           minimum: 0
+          # O tipo Number do DynamoDB vai no máximo até ~9,99e125.
+          maximum: 1000000000000
         cost_usd:
           type: number
           minimum: 0
+          # MaxCostUSD: acima disso a conversão a micro-USD estouraria o int64.
+          maximum: 1000000000
         timestamp:
           type: string
           format: date-time
