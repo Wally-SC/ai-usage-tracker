@@ -10,7 +10,10 @@ import { ToolTable } from './tool-table';
 import { UsageApi } from './usage-api';
 import { UsageEvent } from './usage.models';
 
-const RECENT_EVENTS_LIMIT = 10;
+// 5 por página: com o seed (até 8 eventos por developer) o "Carregar mais
+// eventos" aparece já na primeira busca, então a paginação por next_token é
+// demonstrável pela tela, e não só pelo curl.
+const RECENT_EVENTS_LIMIT = 5;
 const QUICK_DEVELOPERS = ['dev-123', 'dev-456', 'dev-789'] as const;
 
 @Component({

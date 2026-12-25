@@ -35,16 +35,28 @@ const toolUnits: Record<Tool, string> = {
   bedrock: 'tokens',
 };
 
+// Singular para quantidade exatamente 1 ("1 ACU", e não "1 ACUs").
+const toolUnitsSingular: Record<Tool, string> = {
+  devin: 'ACU',
+  copilot: 'requisição',
+  bedrock: 'token',
+};
+
 export const toolUnit = (tool: Tool): string => toolUnits[tool];
 export const formatQuantity = (quantity: number, tool: Tool): string =>
-  `${number.format(quantity)} ${toolUnits[tool]}`;
+  `${number.format(quantity)} ${quantity === 1 ? toolUnitsSingular[tool] : toolUnits[tool]}`;
+
+// Capitaliza só a inicial: em pt-BR o rótulo é "Dezembro de 2026", e não
+// "Dezembro De 2026" (que é o que um text-transform: capitalize produziria).
+const capitalizeFirst = (text: string): string =>
+  text.charAt(0).toLocaleUpperCase('pt-BR') + text.slice(1);
 
 export const formatMonthLabel = (month: string): string => {
   const [year, m] = month.split('-').map(Number);
   if (!year || !m || m < 1 || m > 12) {
     return month;
   }
-  return monthYear.format(new Date(Date.UTC(year, m - 1, 1)));
+  return capitalizeFirst(monthYear.format(new Date(Date.UTC(year, m - 1, 1))));
 };
 
 // currentMonth devolve "AAAA-MM" em UTC, o mesmo critério de mês da API.

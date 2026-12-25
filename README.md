@@ -103,9 +103,9 @@ cd frontend && npm start                # http://localhost:4200, chamando a API 
 | `STORAGE_BACKEND` | `dynamodb` | `dynamodb` ou `memory` (sem LocalStack; os dados somem ao reiniciar) |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` ou `error` |
 | `CORS_ALLOWED_ORIGIN` | `http://localhost:4200` | Única origem liberada para o navegador. `*` é recusado |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | No compose são `test`/`test` (o LocalStack aceita qualquer valor) |
 
 O pacote `internal/config` valida tudo no startup: com qualquer valor inválido a API não sobe, e a mensagem lista **todos** os problemas de uma vez.
-| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | No compose são `test`/`test` (o LocalStack aceita qualquer valor) |
 
 ### CI (GitHub Actions)
 
@@ -154,6 +154,10 @@ curl -s -X POST localhost:8080/events -d '{"event_id":"x","tool":"gpt","quantity
 | Resumo do mês | `GET /developers/{id}/summary?month=2026-12` | 200 | 400 `month` inválido · 404 developer sem dados |
 | Saúde | `GET /health` | 200 | 503 se a tabela não responde |
 
+A API serve **só** essas quatro rotas, na porta **8080**. Abrir `http://localhost:8080/` no navegador responde
+`404` com `{"errors":[{"message":"rota não encontrada"}]}`: é o comportamento esperado, não uma falha. Para
+conferir se a API está de pé, use `http://localhost:8080/health`.
+
 ### Envelope de erro
 
 Todo erro tem o mesmo formato, incluindo rota inexistente (404) e método errado (405, com header `Allow`):
@@ -161,7 +165,7 @@ Todo erro tem o mesmo formato, incluindo rota inexistente (404) e método errado
 ```json
 {"errors":[
   {"field":"event_id","message":"deve ser um UUID válido"},
-  {"field":"tool","message":"deve ser devin, copilot ou bedrock"},
+  {"field":"tool","message":"deve ser um de: devin, copilot, bedrock"},
   {"field":"timestamp","message":"não pode estar no futuro"}
 ]}
 ```
@@ -348,7 +352,7 @@ outra página. O teste de contrato cobre esse caso e falha com o código antigo 
 ## 6. Cálculo do resumo mensal
 
 1. **Valida** `month` (`AAAA-MM`). Vazio usa o mês corrente **em UTC**.
-2. **Busca** os eventos do mês com `begins_with(sk, "2026-12")`, seguindo `LastEvaluatedKey` até o fim, já que
+2. **Busca** os eventos do mês com `begins_with(SK, "TS#2026-12-")`, seguindo `LastEvaluatedKey` até o fim, já que
    uma `Query` devolve no máximo 1 MB por chamada.
 3. **Soma** numa função pura (`service.Summarize`): contagem, quantidade e custo **por ferramenta**; no total, só contagem e custo. A quantidade nunca é somada entre ferramentas, porque as unidades são diferentes (ACUs, requisições, tokens).
 4. **Soma custos em micro-USD** (`int64`, 1 USD = 1.000.000): a soma é exata, sem o `0.30000000000000004` do float. A conversão usa `math.Round(cost * 1e6)` (truncar faria 28.13 virar 28129999). No JSON o custo continua em dólares (`28.13`). A quantidade, que pode ser fracionária, é arredondada em 6 casas.
@@ -370,7 +374,8 @@ Uma tela com:
 - cards de custo total (com média por evento), eventos e última atividade do mês;
 - quantidades sempre com a unidade da ferramenta (`ACUs`, `requisições`, `tokens`);
 - tabela por ferramenta com barra de participação;
-- histórico de eventos com **"Carregar mais eventos"** via `next_token`.
+- histórico de eventos em páginas de 5, com **"Carregar mais eventos"** via `next_token` (5 por página para a
+  paginação já aparecer com os dados do seed, que dá até 8 eventos por developer).
 
 | Arquivo (`frontend/src/app/usage/`) | Papel |
 |---|---|
@@ -418,7 +423,7 @@ continua correto.
 | Validação | `domain/event_test.go` | Cada regra isolada, limites (custo 0 válido, timestamp exatamente "agora" válido), `NaN`/`Inf`, teto de custo, **acúmulo dos 6 erros**, normalização (UUID minúsculo, UTC, trim), `-03:00` virando o mês em UTC e conversão exata para micro-USD (28.13 → 28130000) |
 | Resumo | `domain/summary_test.go` | Totais e quebra por ferramenta, 0.1 + 0.2 = 0.3, 1 milhão de micro-transações somando exatamente US$ 1, `last_activity` em UTC, e o contrato JSON: `by_tool` objeto com as 3 chaves, `last_activity: null` no mês vazio e **sem** total de quantity |
 | Configuração | `config/config_test.go` | Padrões, leitura do ambiente e todos os erros de configuração reportados juntos (`CORS_ALLOWED_ORIGIN=*` recusado) |
-A pilha real (handler → service → Memory): 201/400/404/405/409/413, dois campos com tipo errado, ordem decrescente, `limit` padrão e máximo, paginação sem repetição, mês corrente, mês sem uso, `/health` 200/503, CORS (origem permitida, preflight, outra origem bloqueada), `X-Request-ID` (gerado, reaproveitado, recusado se inválido) e 500 sem vazar o erro interno |
+| Rotas HTTP | `handler/handler_test.go` | A pilha real (handler → service → Memory): 201/400/404/405/409/413, dois campos com tipo errado, ordem decrescente, `limit` padrão e máximo, paginação sem repetição, mês corrente, mês sem uso, `/health` 200/503, CORS (origem permitida, preflight, outra origem bloqueada), `X-Request-ID` (gerado, reaproveitado, recusado se inválido) e 500 sem vazar o erro interno |
 | **Contrato do repositório** | `repository/contract_test.go` | O **mesmo** conjunto de casos contra Memory e DynamoDB (LocalStack): duplicado não grava nada, ordem, `next_token` com limite exato, páginas sem repetição, cursor forjado, fronteiras do mês em UTC e **8 escritas concorrentes** do mesmo `event_id` sob `-race` |
 | Service Angular | `usage-api.spec.ts` | URL e parâmetros (com `HttpTestingController`), `next_token`, `POST /events`, propagação do 404 |
 | Tela | `usage-dashboard.spec.ts` | O que renderiza em cada estado: inicial, carregando, sucesso, atalhos, paginação, vazio (404), erro (400 e 503 + "Tentar novamente") e mês sem uso |
@@ -522,7 +527,12 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 
 ## 15. Uso de IA
 
-O desenvolvimento foi feito com apoio de IA (**Claude Code** e **Antigravity / Gemini**), guiado por regras de projeto (`CLAUDE.md`), skills
-(`.claude/skills/`) e um agente revisor (`.claude/agents/revisor.md`). Os prompts principais, as sugestões
-modificadas ou descartadas e os erros encontrados nas respostas da IA estão em
-**[docs/IA.md](docs/IA.md)**.
+Escrevi a especificação e travei as decisões de arquitetura antes do código, e configurei o repositório para a IA
+(**Claude Code** e **Antigravity / Gemini**) operar dentro dessas regras: `CLAUDE.md`, skills por camada em
+`.claude/skills/`, agente revisor em `.claude/agents/revisor.md` e um hook de formatação. A partir daí a IA foi
+usada para resolver problemas específicos — implementar uma camada, cobrir um caso de teste, caçar divergências
+entre código e especificação —, sempre com verificação executada antes de eu aceitar.
+
+**[docs/IA.md](docs/IA.md)** traz a especificação estruturada, onde a IA foi aplicada problema a problema, o que eu
+verifiquei, os problemas que a revisão encontrou (com a correção e o teste de cada um), as sugestões que descartei
+e os limites que observei na ferramenta.

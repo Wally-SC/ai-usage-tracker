@@ -31,6 +31,23 @@ describe('EventComposer', () => {
     expect(el.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
   });
 
+  it('envia exatamente a ferramenta que está selecionada na tela', async () => {
+    const select = el.querySelector<HTMLSelectElement>('select[name="new-tool"]')!;
+    const exibida = select.options[select.selectedIndex].value;
+
+    el.querySelector('form')!.dispatchEvent(new Event('submit'));
+    await fixture.whenStable();
+
+    const req = http.expectOne('http://localhost:8080/events');
+    // Antes da correção a tela mostrava "Devin" e o corpo ia com "copilot".
+    expect(req.request.body.tool).toBe(exibida);
+    req.flush(
+      { ...req.request.body, timestamp: '2026-12-10T12:00:00Z' },
+      { status: 201, statusText: 'Created' },
+    );
+    await fixture.whenStable();
+  });
+
   it('mostra erro da API quando POST /events falha com 400', async () => {
     el.querySelector('form')!.dispatchEvent(new Event('submit'));
     await fixture.whenStable();

@@ -67,8 +67,8 @@ describe('UsageDashboard', () => {
   const summaryUrl = (dev: string, month = '2026-12') => `http://localhost:8080/developers/${dev}/summary?month=${month}`;
   const eventsUrl = (dev: string, nextToken?: string) =>
     nextToken
-      ? `http://localhost:8080/developers/${dev}/events?limit=10&next_token=${nextToken}`
-      : `http://localhost:8080/developers/${dev}/events?limit=10`;
+      ? `http://localhost:8080/developers/${dev}/events?limit=5&next_token=${nextToken}`
+      : `http://localhost:8080/developers/${dev}/events?limit=5`;
 
   it('começa no estado inicial com a busca desabilitada', () => {
     expect(el.textContent).toContain('Informe um developer');

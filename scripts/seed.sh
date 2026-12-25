@@ -75,14 +75,14 @@ send() {
 # event N DEV TOOL QUANTITY COST DIAS HORAS
 event() {
   send "$2 $3 há $6d" 201 "$(printf \
-    '{"event_id":"a0000000-0000-4000-8000-%012d","developer_id":"%s","tool":"%s","quantity":%s,"cost_usd":%s,"timestamp":"%s"}' \
+    '{"event_id":"a000%04d-0000-4000-8000-000000000000","developer_id":"%s","tool":"%s","quantity":%s,"cost_usd":%s,"timestamp":"%s"}' \
     "$1" "$2" "$3" "$4" "$5" "$(iso_ago "$6" "$7")")"
 }
 
 # event_this_month N DEV TOOL QUANTITY COST HORAS
 event_this_month() {
   send "$2 $3 no mês corrente" 201 "$(printf \
-    '{"event_id":"a0000000-0000-4000-8000-%012d","developer_id":"%s","tool":"%s","quantity":%s,"cost_usd":%s,"timestamp":"%s"}' \
+    '{"event_id":"a000%04d-0000-4000-8000-000000000000","developer_id":"%s","tool":"%s","quantity":%s,"cost_usd":%s,"timestamp":"%s"}' \
     "$1" "$2" "$3" "$4" "$5" "$(iso_this_month "$6")")"
 }
 
@@ -121,7 +121,7 @@ send "uuid inválido, sem developer, timestamp no futuro" 400 \
 
 echo "evento duplicado (deve voltar 409):"
 send "mesmo event_id com outro developer e timestamp" 409 \
-  "{\"event_id\":\"a0000000-0000-4000-8000-000000000001\",\"developer_id\":\"dev-456\",\"tool\":\"devin\",\"quantity\":1,\"cost_usd\":1,\"timestamp\":\"$(iso_ago 1 0)\"}"
+  "{\"event_id\":\"a0000001-0000-4000-8000-000000000000\",\"developer_id\":\"dev-456\",\"tool\":\"devin\",\"quantity\":1,\"cost_usd\":1,\"timestamp\":\"$(iso_ago 1 0)\"}"
 
 echo "ok: $ok  falhas: $fail"
 [ "$fail" -eq 0 ]

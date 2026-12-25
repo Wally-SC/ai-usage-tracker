@@ -38,14 +38,17 @@ import { MonthlySummary, TOOLS } from './usage.models';
       font-size: 1.1rem;
       color: var(--itau-blue-deep);
     }
+    /*
+      Sem text-transform: capitalize. Em pt-BR ele capitalizava cada palavra
+      do mês ("Dezembro De 2026"); quem capitaliza só a inicial é
+      formatMonthLabel.
+    */
     .context {
       margin: 0;
       font-size: 0.875rem;
       color: var(--text-muted);
-      text-transform: capitalize;
     }
     .context strong {
-      text-transform: none;
       color: var(--itau-blue);
     }
     .cards {

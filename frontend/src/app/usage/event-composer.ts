@@ -45,9 +45,14 @@ import { Tool, TOOLS, UsageEvent } from './usage.models';
 
         <label>
           Ferramenta
-          <select name="new-tool" [value]="tool()" (change)="onToolChange($event)">
+          <!--
+            Cada option declara se está selecionada. Com [value] no <select>,
+            o Angular escrevia a propriedade antes de as options existirem: a
+            tela mostrava a primeira (Devin) e o POST ia com o valor do signal.
+          -->
+          <select name="new-tool" (change)="onToolChange($event)">
             @for (item of toolOptions; track item.value) {
-              <option [value]="item.value">{{ item.label }}</option>
+              <option [value]="item.value" [selected]="item.value === tool()">{{ item.label }}</option>
             }
           </select>
         </label>
