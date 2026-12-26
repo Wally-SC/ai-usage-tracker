@@ -14,7 +14,18 @@ import { UsageEvent } from './usage.models';
 // eventos" aparece já na primeira busca, então a paginação por next_token é
 // demonstrável pela tela, e não só pelo curl.
 const RECENT_EVENTS_LIMIT = 5;
-const QUICK_DEVELOPERS = ['dev-123', 'dev-456', 'dev-789'] as const;
+// Os sete do seed, cada um com um perfil diferente (ano inteiro, só os
+// últimos meses, só o mês corrente, nenhum no mês corrente...), para a tela
+// ser exercitada em mais de um formato sem precisar digitar id.
+const QUICK_DEVELOPERS = [
+  'dev-123',
+  'dev-234',
+  'dev-456',
+  'dev-567',
+  'dev-789',
+  'dev-890',
+  'dev-901',
+] as const;
 
 @Component({
   selector: 'app-usage-dashboard',

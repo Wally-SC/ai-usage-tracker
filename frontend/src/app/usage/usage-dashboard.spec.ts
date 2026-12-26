@@ -90,7 +90,7 @@ describe('UsageDashboard', () => {
     http.expectOne(eventsUrl('alice')).flush({ items: events });
     await fixture.whenStable();
 
-    const cards = el.querySelectorAll('app-summary-cards li');
+    const cards = el.querySelectorAll('app-summary-cards .card');
     expect(cards).toHaveLength(3);
     expect(cards[0].textContent).toContain('US$');
     expect(el.querySelector('app-tool-table')!.textContent).toContain('Copilot');

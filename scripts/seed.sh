@@ -1,13 +1,19 @@
 #!/bin/sh
-# Popula a API com eventos de exemplo: 21 válidos (3 developers, 3 ferramentas,
-# mês corrente e anterior), 3 inválidos (400) e 1 duplicado explícito (409).
+# Popula a API com eventos de exemplo: 36 válidos (7 developers, 3 ferramentas,
+# espalhados por 12 meses), 3 inválidos (400) e 1 duplicado explícito (409).
 #
 # Uso: ./scripts/seed.sh            (API em http://localhost:8080)
 #      API_URL=http://api:8080 ./scripts/seed.sh
 #
-# Developers: dev-123 e dev-456 têm eventos no mês corrente e nos anteriores;
-# dev-789 só no mês corrente, para o mês anterior mostrar o estado vazio
-# (200 zerado, last_activity null).
+# Os developers são propositalmente diferentes entre si, para a tela ser
+# exercitada em mais de um formato:
+#   dev-123  um evento por mês ao longo do ano inteiro (histórico completo)
+#   dev-456  só os últimos meses (usuário recente, concentrado)
+#   dev-789  só o mês corrente, para o mês anterior mostrar o estado vazio
+#            (200 zerado, last_activity null)
+#   dev-901  nenhum evento no mês corrente, o espelho do caso acima
+#   dev-234, dev-567, dev-890  volumes e misturas diferentes, para a listagem
+#            não ficar com três linhas parecidas
 #
 # Os timestamps são relativos a "agora" (de horas a 50 dias atrás), então
 # nada cai no futuro. Os eventos de iso_this_month ficam presos ao mês
@@ -87,29 +93,53 @@ event_this_month() {
 }
 
 echo "eventos válidos:"
-event  1 dev-123 copilot  120  0.48    1 2
-event  2 dev-123 copilot  300  1.20    3 5
-event  3 dev-123 devin      2  4.50    5 1
-event  4 dev-123 bedrock 15000 0.90    8 3
-event  5 dev-123 devin      1  2.25   35 4
-event  6 dev-123 copilot  250  1.00   40 6
-event  7 dev-456 bedrock 42000 2.52    1 1
-event  8 dev-456 bedrock 18000 1.08    4 2
-event  9 dev-456 copilot   80  0.32    6 7
-event 10 dev-456 devin      3  6.75   33 2
-event 11 dev-456 bedrock 25000 1.50   45 5
-event_this_month 12 dev-789 devin      4 9.00  51
-event_this_month 13 dev-789 devin      2 4.50 172
-event_this_month 14 dev-789 copilot  500 2.00 217
-event_this_month 15 dev-789 bedrock 9000 0.54 294
-event_this_month 16 dev-789 copilot  150 0.60  20
-event_this_month 17 dev-789 devin      1 2.25   5
-event_this_month 18 dev-789 bedrock 30000 1.80 30
+# dev-123: um evento por mês ao longo do ano, do mais antigo ao mais recente.
+event  1 dev-123 copilot    120  0.48  335 2
+event  2 dev-123 devin        2  4.50  305 5
+event  3 dev-123 bedrock  15000  0.90  275 3
+event  4 dev-123 copilot    300  1.20  245 1
+event  5 dev-123 devin        1  2.25  215 4
+event  6 dev-123 bedrock  22000  1.32  185 6
+event  7 dev-123 copilot    250  1.00  155 2
+event  8 dev-123 devin        3  6.75  125 7
+event  9 dev-123 bedrock   9000  0.54   95 3
+event 10 dev-123 copilot    180  0.72   65 5
+event 11 dev-123 devin        2  4.50   35 1
+event 12 dev-123 bedrock  15000  0.90    8 3
+event_this_month 13 dev-123 copilot  120 0.48 2
 
-# Garantidamente no mês corrente (ver iso_this_month).
-event_this_month 19 dev-123 bedrock  8000 0.48 2
-event_this_month 20 dev-456 copilot   60 0.24 3
-event_this_month 21 dev-789 devin      1 2.25 4
+# dev-456: concentrado nos últimos meses.
+event 14 dev-456 bedrock  42000  2.52    1 1
+event 15 dev-456 bedrock  18000  1.08    4 2
+event 16 dev-456 copilot     80  0.32    6 7
+event 17 dev-456 devin        3  6.75   33 2
+event 18 dev-456 bedrock  25000  1.50   45 5
+event_this_month 19 dev-456 copilot   60 0.24 3
+
+# dev-789: só o mês corrente (ver iso_this_month).
+event_this_month 20 dev-789 devin      4 9.00  51
+event_this_month 21 dev-789 devin      2 4.50 172
+event_this_month 22 dev-789 copilot  500 2.00 217
+event_this_month 23 dev-789 bedrock 9000 0.54 294
+event_this_month 24 dev-789 devin      1 2.25   4
+
+# dev-234, dev-567, dev-890: perfis diferentes entre si.
+event 25 dev-234 devin        5 11.25  160 2
+event 26 dev-234 copilot    400  1.60  130 4
+event 27 dev-234 bedrock  50000  3.00  100 6
+event_this_month 28 dev-234 devin      1 2.25 6
+
+event 29 dev-567 copilot    900  3.60   70 3
+event 30 dev-567 bedrock  12000  0.72   40 5
+event_this_month 31 dev-567 copilot  220 0.88 9
+
+event 32 dev-890 devin        8 18.00  200 1
+event 33 dev-890 bedrock  60000  3.60   20 2
+event_this_month 34 dev-890 bedrock 7000 0.42 12
+
+# dev-901: nenhum evento no mês corrente, para o resumo vir 200 zerado.
+event 35 dev-901 copilot    140  0.56  250 3
+event 36 dev-901 devin        1  2.25  180 5
 
 echo "eventos inválidos (devem voltar 400):"
 send "tool desconhecida" 400 \

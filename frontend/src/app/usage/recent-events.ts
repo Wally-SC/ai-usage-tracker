@@ -102,10 +102,9 @@ import { UsageEvent } from './usage.models';
     tbody tr:last-child td {
       border-bottom: 0;
     }
+    /* Sem caixa alta, igual à tabela por ferramenta. */
     thead th {
-      font-size: 0.76rem;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
+      font-size: 0.8rem;
       color: var(--text-muted);
       font-weight: 600;
     }
