@@ -87,9 +87,22 @@ label {
   font-weight: 600;
   color: var(--itau-blue-deep);
   flex: 1 1 13rem;
+  /*
+    min-width: 0 porque item de flex não encolhe abaixo do conteúdo por
+    padrão (min-width: auto). O input[type="month"] tem largura intrínseca
+    grande no Chrome, e sem isto ele estoura a borda do painel em vez de
+    acompanhar a largura disponível.
+  */
+  min-width: 0;
+  /* Teto para o campo não esticar quando sobra espaço (no painel do admin
+     ele é o único filtro da linha). */
+  max-width: 20rem;
 }
 
 input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 0.65rem 0.85rem;
   border: 1px solid #cfd9ea;
   border-radius: 10px;
