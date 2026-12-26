@@ -700,15 +700,6 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 | Export do mês inteiro | O CSV exporta a página carregada, no navegador | `?format=csv` no próprio handler quando precisar do mês inteiro; e, para histórico, DynamoDB Streams → Firehose → S3 particionado, com Glue/Athena por cima, tirando a análise de cima da tabela operacional |
 | Ingestão em lote | Um evento por requisição, uma transação cada | `POST /events` aceitando array, em transações de até 50 eventos (o teto de 100 itens dividido pela trava), com resultado por item: lote tudo-ou-nada faria um duplicado derrubar os demais |
 
-### Roteiro sugerido para os 15 minutos da apresentação
-
-| Tempo | Bloco | O que mostrar |
-|---|---|---|
-| ~2 min | Visão geral | Arquitetura em 3 camadas (`handler` → `service` → `repository`) + subida com `docker compose up --build` |
-| ~5 min | Demonstração ao vivo | Abrir `:4200`, consultar `dev-123`/`dev-789`, trocar para o perfil **Admin** e mostrar a squad inteira vindo do mesmo backend, registrar novo evento (`POST /events`), testar `400` e `409` no `curl`/seed |
-| ~5 min | Decisões técnicas | Chaves `PK`/`SK` (`TS#` em UTC com 9 casas) sem `Scan`, micro-USD, trava transacional do `409`, `limit + 1`, teste de contrato e estados com signals |
-| ~3 min | Aprendizados e evoluções | O que foi novo (**Go**, DynamoDB, LocalStack e Angular), trade-offs e evoluções para produção (§12 e §13) |
-
 ---
 
 ## 14. Cobertura dos critérios do case
