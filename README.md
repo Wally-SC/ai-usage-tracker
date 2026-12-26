@@ -243,6 +243,62 @@ contrário. Ele consulta o banco de verdade, não responde 200 fixo.
 
 ## 4. Arquitetura
 
+### Caminho dos dados
+
+Quem chama quem, e onde o dado para. Três contêineres de longa duração mais o seed, que roda e encerra.
+
+```mermaid
+flowchart LR
+    dev(["Pessoa desenvolvedora"])
+    cli(["curl ou seed.sh"])
+
+    subgraph fe["frontend :4200"]
+        nginx["nginx serve<br/>o bundle Angular"]
+    end
+
+    subgraph api["api :8080 — Go, imagem multi-stage, uid 10001"]
+        hnd["handler<br/>CORS, request_id, JSON"]
+        svc["service<br/>casos de uso"]
+        rep["repository.Dynamo<br/>aws-sdk-go-v2"]
+        hnd --> svc --> rep
+    end
+
+    subgraph ls["localstack :4566"]
+        tbl[("ai-usage-events<br/>tabela única, PK + SK genéricas")]
+    end
+
+    dev -->|"abre a tela"| nginx
+    dev -->|"o navegador chama a API direto,<br/>liberado por CORS_ALLOWED_ORIGIN"| hnd
+    cli -->|"POST /events"| hnd
+    rep -->|"Query e TransactWriteItems,<br/>nunca Scan"| tbl
+
+    classDef box fill:#eef3fb,stroke:#003399,color:#101b33
+    classDef store fill:#fff2e6,stroke:#ec7000,color:#101b33
+    classDef ext fill:#ffffff,stroke:#52607a,color:#101b33
+    class hnd,svc,rep,nginx box
+    class tbl store
+    class dev,cli ext
+```
+
+Repare que o navegador **não** passa pelo nginx para chegar na API: ele chama `:8080` direto, e quem autoriza é o
+`CORS_ALLOWED_ORIGIN`. Foi uma decisão, e está em §12.
+
+### Ordem de subida
+
+O `docker compose up` resolve a ordem sozinho, encadeando healthchecks. Nada de `sleep` nem de passo manual.
+
+```mermaid
+flowchart LR
+    A["localstack<br/>sobe o DynamoDB local"] -->|"init-aws.sh cria a tabela;<br/>o healthcheck só fica verde depois disso"| B["api<br/>depends_on: service_healthy"]
+    B -->|"HEALTHCHECK da própria imagem:<br/>/api -healthcheck faz GET /health"| C["seed<br/>popula e encerra"]
+    B -->|"espera a API saudável"| D["frontend<br/>nginx :4200"]
+
+    classDef s fill:#eef3fb,stroke:#003399,color:#101b33
+    class A,B,C,D s
+```
+
+### Camadas dentro da API
+
 ```mermaid
 flowchart LR
     C["Navegador<br/>Angular servido pelo nginx :4200"] -->|"HTTP + CORS"| H
@@ -303,6 +359,32 @@ as requisições em andamento por até 10 s. O **Docker é multi-stage**, com bi
 ---
 
 ## 5. Modelagem do DynamoDB
+
+### Um evento, dois itens, uma transação
+
+```mermaid
+flowchart LR
+    post["POST /events<br/>event_id, developer_id, tool,<br/>quantity, cost_usd, timestamp"]
+
+    subgraph tx["Uma TransactWriteItems: ou grava os dois, ou nenhum"]
+        direction TB
+        g["Trava<br/>PK = EVT#&lt;event_id&gt;<br/>SK = META<br/>condição: attribute_not_exists(PK)"]
+        e["Evento<br/>PK = DEV#&lt;developer_id&gt;<br/>SK = TS#&lt;timestamp UTC&gt;#&lt;event_id&gt;<br/>cost_micro_usd como inteiro"]
+    end
+
+    post --> tx
+    g -->|"condição falhou =<br/>event_id repetido"| c409["409 Conflict<br/>nada é gravado"]
+    e -->|"SK de largura fixa:<br/>ordem alfabética = ordem no tempo"| q1["GET events<br/>Query + ScanIndexForward=false"]
+    e -->|"begins_with(SK, TS#2026-12-)"| q2["GET summary<br/>Query do mês, soma em memória"]
+
+    classDef box fill:#eef3fb,stroke:#003399,color:#101b33
+    classDef store fill:#fff2e6,stroke:#ec7000,color:#101b33
+    classDef warn fill:#ffe9e9,stroke:#b4232f,color:#101b33
+    class post,q1,q2 box
+    class g,e store
+    class c409 warn
+```
+
 
 ### 5.1 Chaves
 
