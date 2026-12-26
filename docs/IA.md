@@ -178,9 +178,9 @@ Todos os itens da §2 foram conferidos no código. A coluna da direita diz o que
 | 500 sem vazar erro interno | `TestErroInternoNaoVazaDetalhes` |
 | Runtime não-root `uid 10001`, `HEALTHCHECK`, target `test`, serviço `tests` | API `healthy` no compose, container rodando como `10001:10001`, `tests` passando com `-race` |
 | `docker compose up` sem passo manual | Subida do zero e job `smoke` no CI |
-| Seed com 3 developers, um sem eventos num mês, 1 duplicado | Seed com 25 ok e 0 falhas |
+| Seed com developers de perfis diferentes, um sem eventos no mês corrente, 1 duplicado | 7 developers e 36 eventos válidos espalhados por 12 meses: 40 respostas, 0 falhas |
 | `go test -race` e teste concorrente do mesmo `event_id` | 8 goroutines no contrato, `-race` no container `tests` e no CI |
-| `docs/openapi.yaml` com os 4 endpoints | Job `openapi` do CI |
+| `docs/openapi.yaml` cobrindo todas as rotas | Job `openapi` do CI, que falha se alguma rota sumir da spec |
 | Frontend: estados, unidades, "Última atividade", "Tentar novamente", 503, "Carregar mais" | Testes Vitest, build de produção e a tela percorrida no navegador |
 
 ---
@@ -214,8 +214,18 @@ que apareceram os problemas que importavam.
 
 **O que foi novo para mim**
 
-- **Go:** organizar uma API em camadas com a biblioteca padrão, erros com contexto (`%w`, `errors.Is`) e testes
-  table-driven sem framework de mock.
+- **Go (Golang) era novo para mim.** Eu não conhecia a linguagem antes deste case: meu dia a dia é Python, SQL e
+  AWS. Não deu para aprender Go e entregar ao mesmo tempo fingindo o contrário, então tratei isso como uma
+  restrição explícita do projeto, e não como um detalhe a esconder:
+  - Fiquei na **biblioteca padrão** (`net/http`, `encoding/json`, `log/slog`, `testing`). Sem framework, sem
+    gerador, sem biblioteca de mock. Menos superfície para aprender e menos código que eu não saberia defender.
+  - Pus no `CLAUDE.md` a regra de **explicar a decisão antes de implementar**, justamente porque eu precisava
+    entender cada escolha antes de ela virar código que eu teria de sustentar numa arguição.
+  - O que eu de fato aprendi fazendo: camadas com a interface declarada por quem consome, erros com contexto
+    (`%w`, `errors.Is`, erros sentinela), testes table-driven, relógio injetado para o teste ser determinístico,
+    `context` atravessando as chamadas e `-race` como parte da rotina.
+  - O que eu ainda não domino e sei que não domino: generics além do trivial, o modelo de concorrência além de
+    goroutine com `sync.Mutex` e `context`, e o ecossistema fora da biblioteca padrão.
 - **DynamoDB e LocalStack:** modelar a tabela a partir das **consultas**, e não das entidades — a chave composta
   que atende tudo com `Query`, a ordenação lexicográfica garantida pelo timestamp UTC de largura fixa e a transação
   com item-trava para o `409` valer mesmo com outro `timestamp` ou `developer_id`.

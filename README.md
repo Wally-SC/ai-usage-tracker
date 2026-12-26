@@ -57,7 +57,7 @@ Depois abra **http://localhost:4200** e escolha um dos sete developers nos atalh
 Verificado subindo do zero (`docker compose down -v && docker compose up --build`), e o CI faz o mesmo a cada push.
 
 Para preparar uma demonstração, `make demo` faz essa sequência inteira num comando: apaga os dados, sobe tudo,
-espera o seed terminar (e falha se ele não terminar em 0) e confere que a API, os dados e o frontend respondem.
+espera o seed terminar (e falha se ele sair com código diferente de 0) e confere que a API, os dados e o frontend respondem.
 `make check` roda só a conferência, útil para confirmar que o ambiente continua de pé antes de apresentar.
 
 ### Testes
@@ -116,7 +116,7 @@ O pacote `internal/config` valida tudo no startup: com qualquer valor inválido 
 | Job | O que roda |
 |---|---|
 | `api` | `gofmt` (falha se algo não estiver formatado), `go vet`, `go test -race` |
-| `openapi` | Valida YAML e presença das 4 rotas em `docs/openapi.yaml` |
+| `openapi` | Valida YAML e presença das 5 rotas em `docs/openapi.yaml` |
 | `frontend` | `npm ci`, `ng test`, `ng build` |
 | `smoke` | `docker compose up` de verdade, espera o seed terminar com código 0, roda os testes com `-race` no container (profile `test`, incluindo o **contrato contra o LocalStack**) e confere `/health`, listagem, resumo e o **CORS** (origem do frontend liberada, outra origem não) |
 
@@ -194,7 +194,7 @@ curl -X POST localhost:8080/events -d '{
 
 | Campo | Regra | Observação |
 |---|---|---|
-| `event_id` | UUID | Guardado em minúsculas: a mesma UUID em maiúsculas conta como duplicada |
+| `event_id` | UUID | Guardado em minúsculas: o mesmo UUID em maiúsculas conta como duplicado |
 | `developer_id` | não vazio | Espaços nas pontas são removidos, na gravação **e** nas consultas |
 | `tool` | `devin`, `copilot` ou `bedrock` | |
 | `quantity` | > 0 | Obrigatório: ausente ou `null` é erro, não zero |
@@ -352,14 +352,15 @@ api/
     ├── domain/                  # Puro: sem I/O nem time.Now
     │   ├── event.go             # Tipos, ValidateEvent (acumula todos os erros), erros sentinela
     │   ├── money.go             # MicroUSD (int64): custos exatos, JSON em dólares
-    │   └── summary.go           # Summarize: função pura do cálculo do resumo
+    │   ├── summary.go           # Summarize: função pura do cálculo do resumo
+    │   └── squad.go             # SummarizeSquad: total da squad e ordenação por custo
     ├── service/service.go       # Porta EventRepository + casos de uso + relógio injetável
     ├── handler/
     │   ├── handler.go           # Rotas, erro de domínio -> status HTTP, 404/405 em JSON
     │   ├── middleware.go        # request_id, log JSON por requisição, CORS restrito
     │   └── decode.go            # Body campo a campo (um erro por campo com tipo errado)
     └── repository/
-        ├── keys.go              # Formato das chaves pk/sk (compartilhado)
+        ├── keys.go              # Chaves PK/SK: evento, trava e registro
         ├── dynamo.go            # Implementação DynamoDB (Query, TransactWriteItems)
         ├── memory.go            # Implementação em memória, mesma semântica
         └── contract_test.go     # Um contrato, rodado contra as duas implementações
@@ -472,7 +473,7 @@ não existe evento sem developer registrado.
 **Ponto quente:** todos os registros caem na mesma partição. Para uma squad, ou uma área, é irrelevante — são
 centenas de itens e uma escrita por developer novo. A partir de dezenas de milhares, a partição vira gargalo de
 escrita e o caminho é dividir em baldes (`PK = DEVS#<hash(id) % n>`), listando com `n` `Query` em paralelo.
-Está anotado no código e **não** implementado: seria complexidade sem problema.
+Está anotado no código e **não** implementado: seria complexidade sem um problema para resolver.
 
 ### 5.5 Paginação
 
@@ -499,8 +500,8 @@ outra página. O teste de contrato cobre esse caso e falha com o código antigo 
 1. **Valida** `month` (`AAAA-MM`). Vazio usa o mês corrente **em UTC**.
 2. **Busca** os eventos do mês com `begins_with(SK, "TS#2026-12-")`, seguindo `LastEvaluatedKey` até o fim, já que
    uma `Query` devolve no máximo 1 MB por chamada.
-3. **Soma** numa função pura (`service.Summarize`): contagem, quantidade e custo **por ferramenta**; no total, só contagem e custo. A quantidade nunca é somada entre ferramentas, porque as unidades são diferentes (ACUs, requisições, tokens).
-4. **Soma custos em micro-USD** (`int64`, 1 USD = 1.000.000): a soma é exata, sem o `0.30000000000000004` do float. A conversão usa `math.Round(cost * 1e6)` (truncar faria 28.13 virar 28129999). No JSON o custo continua em dólares (`28.13`). A quantidade, que pode ser fracionária, é arredondada em 6 casas.
+3. **Soma** numa função pura (`domain.Summarize`): contagem, quantidade e custo **por ferramenta**; no total, só contagem e custo. A quantidade nunca é somada entre ferramentas, porque as unidades são diferentes (ACUs, requisições, tokens).
+4. **Soma custos em micro-USD** (`int64`, 1 USD = 1.000.000): a soma é exata, sem o `0.30000000000000004` do float. A conversão usa `math.Round(cost * 1e6)` (truncar faria 28.13 virar 28129999). No JSON o custo continua em dólares (`28.13`). A quantidade, que pode ser fracionária, é arredondada para 6 casas.
 5. **Responde** sempre as três chaves em `by_tool` (`devin`, `copilot`, `bedrock`), mesmo zeradas, para o contrato ser estável, e `last_activity` com o evento mais recente do mês em UTC (`null` no mês vazio).
 
 | Situação | Resposta |
@@ -626,6 +627,12 @@ condição.
 **Sem mocks:** os testes de handler usam o repositório em memória, que é uma implementação real da interface.
 Que ele se comporta como o DynamoDB é provado pelo teste de contrato, rodado contra os dois.
 
+**`service` e `cmd/api` aparecem como "no test files", e é de propósito.** O `service` é orquestração: toda regra
+que ele aplica (validação, resumo, limites de `limit` e `month`) está no `domain`, testada lá isoladamente, e o
+caminho completo passando por ele é exercitado nos testes de handler, que sobem a pilha real. Um teste de service
+com repositório falso só repetiria essas duas camadas e travaria refatoração. O `cmd/api` é composition root — o
+que ele faz é ler configuração e ligar as peças, e isso o `config_test.go` e a subida do container no CI cobrem.
+
 **Os testes detectam o bug que pretendem prevenir?** O teste de contrato foi rodado contra a versão **antiga**
 do `dynamo.go`, que devolvia `next_token` mesmo sem próxima página, e **falhou** exatamente nesse caso. Com a
 correção, passa. O smoke do CI também pegou um bug real: o script de init estava versionado sem permissão de
@@ -658,11 +665,11 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 | Ponto | Decisão | Por quê |
 |---|---|---|
 | `limit` acima de 100 | **400**, sem reduzir em silêncio | Erro explícito é mais fácil de depurar que um resultado truncado sem aviso |
-| Resumo de um mês sem eventos | 200 com zeros; 404 só se o developer não tem **nenhum** evento | "Não usou neste mês" é uma resposta, não recurso inexistente |
+| Resumo de um mês sem eventos | 200 com zeros; 404 só se o developer não tiver **nenhum** evento | "Não usou neste mês" é uma resposta, não recurso inexistente |
 | Fuso do mês | **UTC** | Uma única referência para API, chave do DynamoDB e seed. A tela mostra as horas no fuso local |
 | Formato de `timestamp` | Perfil RFC 3339 do ISO-8601, com fuso obrigatório | Sem fuso, o mesmo texto é um instante diferente em cada servidor |
 | Timestamp no futuro | Estrito, sem tolerância a relógio adiantado | Segue o enunciado. Uma tolerância de segundos seria uma evolução simples |
-| `event_id` em maiúsculas | Normalizado para minúsculas | A mesma UUID não pode escapar do 409 pela caixa |
+| `event_id` em maiúsculas | Normalizado para minúsculas | O mesmo UUID não pode escapar do 409 pela caixa |
 | `quantity` fracionária | Aceita (`float64`) | ACUs do Devin e similares podem ser fracionárias |
 | Ligação frontend ↔ API | CORS restrito a `CORS_ALLOWED_ORIGIN` | A API é consumida direto pelo navegador; a origem é explícita, nunca `*` |
 
@@ -672,7 +679,7 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 
 | Escolha | Ganho | Custo aceito |
 |---|---|---|
-| Transação com item-trava para o 409 | `event_id` único de verdade, tudo ou nada | Cada evento custa ~4× uma escrita simples (2 itens × WCU dobrado de transação) |
+| Transação com item-trava para o 409 | `event_id` único de verdade, tudo ou nada | Cada evento custa ~6× uma escrita simples: 3 itens (evento, trava e registro) × WCU dobrado de transação |
 | Resumo calculado na leitura | Sempre consistente com os eventos, sem contadores para manter em sincronia | Lê todos os eventos do mês: cresce com o volume por developer |
 | Custos em micro-USD (`int64`) | Somas exatas, inclusive de micro-transações | Teto de US$ 1 bilhão por evento (para a conversão não estourar `int64`); conversão na entrada e na saída |
 | `limit + 1` na Query | `next_token` só quando há próxima página | Lê 1 item a mais por página |
@@ -700,7 +707,7 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 | ~2 min | Visão geral | Arquitetura em 3 camadas (`handler` → `service` → `repository`) + subida com `docker compose up --build` |
 | ~5 min | Demonstração ao vivo | Abrir `:4200`, consultar `dev-123`/`dev-789`, trocar para o perfil **Admin** e mostrar a squad inteira vindo do mesmo backend, registrar novo evento (`POST /events`), testar `400` e `409` no `curl`/seed |
 | ~5 min | Decisões técnicas | Chaves `PK`/`SK` (`TS#` em UTC com 9 casas) sem `Scan`, micro-USD, trava transacional do `409`, `limit + 1`, teste de contrato e estados com signals |
-| ~3 min | Aprendizados e evoluções | O que foi novo (DynamoDB/Angular/LocalStack), trade-offs e evoluções para produção (§12 e §13) |
+| ~3 min | Aprendizados e evoluções | O que foi novo (**Go**, DynamoDB, LocalStack e Angular), trade-offs e evoluções para produção (§12 e §13) |
 
 ---
 

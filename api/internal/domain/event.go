@@ -85,7 +85,7 @@ func Invalid(field, message string) *ValidationError {
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // ValidateEvent confere todas as regras e devolve todos os erros de uma vez.
-// O event_id vai para minúsculas para que a mesma UUID em caixa diferente
+// O event_id vai para minúsculas para que o mesmo UUID em caixa diferente
 // conte como duplicada.
 func ValidateEvent(in EventInput, now time.Time) (Event, []FieldError) {
 	errs := append([]FieldError(nil), in.TypeErrors...)
