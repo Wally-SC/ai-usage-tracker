@@ -15,14 +15,41 @@
       <p class="subtitle">Consumo de ferramentas de IA por pessoa desenvolvedora</p>
     </div>
   </div>
-  <button
-    type="button"
-    class="toggle-composer"
-    [attr.aria-expanded]="showComposer()"
-    (click)="toggleComposer()"
-  >
-    {{ showComposer() ? 'Fechar registro' : '+ Registrar evento' }}
-  </button>
+
+  <div class="header-actions">
+    <!--
+      Seletor de perfil, não login: autenticação está fora do escopo do case, e
+      um login de mentira sugeriria uma garantia que não existe. Quem decide o
+      papel em produção é o token no gateway — docs/PAINEL-ADMIN.md.
+    -->
+    <div class="role-switch" role="group" aria-label="Perfil de visualização">
+      <button
+        type="button"
+        [class.active]="role() === 'developer'"
+        [attr.aria-pressed]="role() === 'developer'"
+        (click)="selectRole('developer')"
+      >
+        Developer
+      </button>
+      <button
+        type="button"
+        [class.active]="role() === 'admin'"
+        [attr.aria-pressed]="role() === 'admin'"
+        (click)="selectRole('admin')"
+      >
+        Admin
+      </button>
+    </div>
+
+    <button
+      type="button"
+      class="toggle-composer"
+      [attr.aria-expanded]="showComposer()"
+      (click)="toggleComposer()"
+    >
+      {{ showComposer() ? 'Fechar registro' : '+ Registrar evento' }}
+    </button>
+  </div>
 </header>
 
 @if (showComposer()) {
@@ -33,76 +60,121 @@
   />
 }
 
-<div class="search-panel">
-  <form class="filters" (submit)="search($event)">
-    <label>
-      Developer
-      <input
-        name="developer"
-        type="text"
-        placeholder="ex.: dev-123"
-        autocomplete="off"
-        required
-        [value]="developerId()"
-        (input)="onDeveloperInput($event)"
-      />
-    </label>
-    <label>
-      Mês
-      <input name="month" type="month" required [value]="month()" (input)="onMonthInput($event)" />
-    </label>
-    <button type="submit" class="primary-btn" [disabled]="!canSearch()">Buscar</button>
-  </form>
-
-  <div class="quick-bar" aria-label="Atalhos de developers">
-    <span class="quick-label">Exemplos do seed:</span>
-    @for (dev of quickDevelopers; track dev) {
-      <button
-        type="button"
-        class="chip"
-        [class.active]="developerId().trim() === dev"
-        (click)="selectDeveloper(dev)"
-      >
-        {{ dev }}
-      </button>
-    }
+@if (role() === 'admin') {
+  <div class="search-panel">
+    <form class="filters" (submit)="$event.preventDefault()">
+      <label>
+        Mês
+        <input name="month" type="month" required [value]="month()" (input)="onMonthInput($event)" />
+      </label>
+      <p class="role-note">
+        Visão da squad inteira. Cada developer vê apenas o próprio consumo.
+      </p>
+    </form>
   </div>
-</div>
 
-<section class="result" aria-live="polite">
-  @let current = state();
-  @if (current.status === 'idle') {
-    <div class="idle-card">
-      <p class="muted">Informe um developer e um mês ou selecione um dos exemplos acima para ver o consumo.</p>
+  <section class="result" aria-live="polite">
+    @let admin = adminState();
+    @if (admin.status === 'loading') {
+      <div class="loading-card" role="status">
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Carregando o consumo da squad…</span>
+      </div>
+    } @else if (admin.status === 'error') {
+      <div class="error" role="alert">
+        <strong>Não foi possível carregar o painel.</strong>
+        <ul>
+          @for (message of admin.messages; track message) {
+            <li>{{ message }}</li>
+          }
+        </ul>
+        <button type="button" class="retry-btn" (click)="retryOverview()">Tentar novamente</button>
+      </div>
+    } @else if (admin.status === 'success') {
+      <app-squad-overview
+        [overview]="admin.overview"
+        [hasMore]="!!admin.overview.next_token"
+        (inspect)="inspectDeveloper($event)"
+        (loadMore)="loadMoreDevelopers()"
+        (exportCsv)="exportOverviewCsv()"
+      />
+      @if (admin.loadMore.status === 'error') {
+        <p class="inline-error" role="alert">{{ admin.loadMore.message }}</p>
+      }
+    }
+  </section>
+} @else {
+  <div class="search-panel">
+    <form class="filters" (submit)="search($event)">
+      <label>
+        Developer
+        <input
+          name="developer"
+          type="text"
+          placeholder="ex.: dev-123"
+          autocomplete="off"
+          required
+          [value]="developerId()"
+          (input)="onDeveloperInput($event)"
+        />
+      </label>
+      <label>
+        Mês
+        <input name="month" type="month" required [value]="month()" (input)="onMonthInput($event)" />
+      </label>
+      <button type="submit" class="primary-btn" [disabled]="!canSearch()">Buscar</button>
+    </form>
+
+    <div class="quick-bar" aria-label="Atalhos de developers">
+      <span class="quick-label">Exemplos do seed:</span>
+      @for (dev of quickDevelopers; track dev) {
+        <button
+          type="button"
+          class="chip"
+          [class.active]="developerId().trim() === dev"
+          (click)="selectDeveloper(dev)"
+        >
+          {{ dev }}
+        </button>
+      }
     </div>
-  } @else if (current.status === 'loading') {
-    <div class="loading-card" role="status">
-      <span class="spinner" aria-hidden="true"></span>
-      <span>Carregando dados de consumo…</span>
-    </div>
-  } @else if (current.status === 'empty') {
-    <div class="empty">
-      <strong>Nenhum evento encontrado para {{ current.developerId }}.</strong>
-      <p>Verifique o identificador ou registre o primeiro evento usando o botão acima.</p>
-    </div>
-  } @else if (current.status === 'error') {
-    <div class="error" role="alert">
-      <strong>Não foi possível carregar os dados.</strong>
-      <ul>
-        @for (message of current.messages; track message) {
-          <li>{{ message }}</li>
-        }
-      </ul>
-      <button type="button" class="retry-btn" (click)="retry()">Tentar novamente</button>
-    </div>
-  } @else if (current.status === 'success') {
-    <app-summary-cards [summary]="current.summary" />
-    <app-tool-table [byTool]="current.summary.by_tool" />
-    <app-recent-events
-      [events]="current.events"
-      [hasMore]="!!current.nextToken"
-      [loadMoreState]="current.loadMore"
-      (loadMore)="loadMoreEvents()"
-    />
-  }
-</section>
+  </div>
+
+  <section class="result" aria-live="polite">
+    @let current = state();
+    @if (current.status === 'idle') {
+      <div class="idle-card">
+        <p class="muted">Informe um developer e um mês ou selecione um dos exemplos acima para ver o consumo.</p>
+      </div>
+    } @else if (current.status === 'loading') {
+      <div class="loading-card" role="status">
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Carregando dados de consumo…</span>
+      </div>
+    } @else if (current.status === 'empty') {
+      <div class="empty">
+        <strong>Nenhum evento encontrado para {{ current.developerId }}.</strong>
+        <p>Verifique o identificador ou registre o primeiro evento usando o botão acima.</p>
+      </div>
+    } @else if (current.status === 'error') {
+      <div class="error" role="alert">
+        <strong>Não foi possível carregar os dados.</strong>
+        <ul>
+          @for (message of current.messages; track message) {
+            <li>{{ message }}</li>
+          }
+        </ul>
+        <button type="button" class="retry-btn" (click)="retry()">Tentar novamente</button>
+      </div>
+    } @else if (current.status === 'success') {
+      <app-summary-cards [summary]="current.summary" />
+      <app-tool-table [byTool]="current.summary.by_tool" />
+      <app-recent-events
+        [events]="current.events"
+        [hasMore]="!!current.nextToken"
+        [loadMoreState]="current.loadMore"
+        (loadMore)="loadMoreEvents()"
+      />
+    }
+  </section>
+}

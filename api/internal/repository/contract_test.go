@@ -114,6 +114,42 @@ func ids(events []domain.Event) []string {
 func runContract(t *testing.T, newRepo func(*testing.T) service.EventRepository) {
 	ctx := context.Background()
 
+	t.Run("registro de developers: ordem alfabética, sem repetir, paginado", func(t *testing.T) {
+		repo := newRepo(t)
+		saveAll(t, repo,
+			event(1, "carol", base),
+			event(2, "alice", base.Add(time.Hour)),
+			event(3, "alice", base.Add(2*time.Hour)), // segundo evento: não duplica o registro
+			event(4, "bob", base.Add(3*time.Hour)),
+		)
+
+		first, next, err := repo.ListDevelopers(ctx, 2, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fmt.Sprint(first) != "[alice bob]" || next == "" {
+			t.Fatalf("página 1 = %v, next = %q; quer [alice bob] com next", first, next)
+		}
+
+		second, next2, err := repo.ListDevelopers(ctx, 2, next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fmt.Sprint(second) != "[carol]" || next2 != "" {
+			t.Errorf("página 2 = %v, next = %q; quer [carol] sem next", second, next2)
+		}
+	})
+
+	t.Run("registro vazio quando não há eventos", func(t *testing.T) {
+		repo := newRepo(t)
+
+		got, next, err := repo.ListDevelopers(ctx, 10, "")
+
+		if err != nil || len(got) != 0 || next != "" {
+			t.Errorf("got = %v, next = %q, err = %v; quer lista vazia", got, next, err)
+		}
+	})
+
 	t.Run("event_id duplicado com outro developer e timestamp não grava nada", func(t *testing.T) {
 		repo := newRepo(t)
 		saveAll(t, repo, event(1, "alice", base))

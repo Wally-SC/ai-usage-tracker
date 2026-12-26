@@ -272,3 +272,62 @@ button:focus-visible {
   background: #fffafa;
   border-color: #c53030;
 }
+
+/* ---- Seletor de perfil (admin / developer) ---- */
+
+.header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+/*
+  Controle segmentado: as duas opções ficam visíveis lado a lado, então dá para
+  ver que existe uma visão de admin sem precisar abrir um menu.
+*/
+.role-switch {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+}
+
+.role-switch button {
+  border: 0;
+  background: none;
+  border-radius: 999px;
+  padding: 0.5rem 1.05rem;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.82);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.role-switch button:hover:not(.active) {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.role-switch button.active {
+  background: #ffffff;
+  color: var(--itau-blue-deep);
+  box-shadow: 0 2px 8px rgba(0, 20, 60, 0.18);
+}
+
+.role-note {
+  margin: 0;
+  flex: 1 1 18rem;
+  align-self: center;
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+}
+
+.inline-error {
+  margin: 0.75rem 0 0;
+  font-size: 0.85rem;
+  color: var(--error-text, #b3261e);
+}

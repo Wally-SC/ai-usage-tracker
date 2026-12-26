@@ -53,3 +53,14 @@ export interface ApiFieldError {
 export interface ApiErrorBody {
   errors: ApiFieldError[];
 }
+
+/** Resposta de GET /overview: o mês inteiro, de todos os developers. */
+export interface SquadOverview {
+  month: string;
+  total_cost_usd: number;
+  total_events: number;
+  // Mesmo formato do resumo individual, uma linha por developer, já ordenado
+  // por custo decrescente pela API.
+  developers: MonthlySummary[];
+  next_token?: string;
+}

@@ -51,6 +51,34 @@ func (m *Memory) ListByDeveloper(_ context.Context, developerID string, limit in
 	return page, next, nil
 }
 
+// ListDevelopers devolve os developers conhecidos em ordem alfabética. Aqui o
+// conjunto sai dos próprios eventos; no DynamoDB ele vem do item-registro,
+// mas a semântica externa é a mesma e o teste de contrato cobra isso das duas.
+func (m *Memory) ListDevelopers(_ context.Context, limit int, cursor string) ([]string, string, error) {
+	m.mu.Lock()
+	seen := make(map[string]struct{}, len(m.events))
+	for _, e := range m.events {
+		seen[e.DeveloperID] = struct{}{}
+	}
+	m.mu.Unlock()
+
+	all := make([]string, 0, len(seen))
+	for id := range seen {
+		if cursor == "" || id > cursor {
+			all = append(all, id)
+		}
+	}
+	sort.Strings(all)
+
+	end := min(limit, len(all))
+	page := all[:end]
+	var next string
+	if end < len(all) {
+		next = page[len(page)-1]
+	}
+	return page, next, nil
+}
+
 func (m *Memory) ListByDeveloperInMonth(_ context.Context, developerID, month string) ([]domain.Event, error) {
 	var out []domain.Event
 	for _, e := range m.newestFirst(developerID) {

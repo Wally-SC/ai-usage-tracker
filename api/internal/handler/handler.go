@@ -34,6 +34,7 @@ func New(svc *service.Service, log *slog.Logger, corsAllowedOrigin string) http.
 		{http.MethodPost, "/events", h.createEvent},
 		{http.MethodGet, "/developers/{id}/events", h.listEvents},
 		{http.MethodGet, "/developers/{id}/summary", h.summary},
+		{http.MethodGet, "/overview", h.overview},
 		{http.MethodGet, "/health", h.health},
 	}
 
@@ -80,6 +81,24 @@ func (h *Handler) listEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, page)
+}
+
+// squadPage acrescenta a paginação ao resumo da squad sem mexer no tipo de
+// domínio: os campos do SquadSummary entram no mesmo nível do JSON.
+type squadPage struct {
+	domain.SquadSummary
+	NextToken string `json:"next_token,omitempty"`
+}
+
+// overview é a visão do admin: o mês inteiro, de todo mundo.
+func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	s, next, err := h.svc.SquadOverview(r.Context(), q.Get("month"), q.Get("limit"), q.Get("next_token"))
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, squadPage{SquadSummary: s, NextToken: next})
 }
 
 func (h *Handler) summary(w http.ResponseWriter, r *http.Request) {

@@ -3,7 +3,7 @@ import { inject, Service } from '@angular/core';
 import { Observable } from 'rxjs';
 
 import { API_BASE_URL } from './api-config';
-import { CreateEventRequest, EventPage, MonthlySummary, UsageEvent } from './usage.models';
+import { CreateEventRequest, EventPage, MonthlySummary, SquadOverview, UsageEvent } from './usage.models';
 
 @Service()
 export class UsageApi {
@@ -24,6 +24,14 @@ export class UsageApi {
     return this.http.get<EventPage>(`${this.baseUrl}/developers/${encodeURIComponent(developerId)}/events`, {
       params,
     });
+  }
+
+  getOverview(month: string, limit: number, nextToken?: string): Observable<SquadOverview> {
+    const params: Record<string, string | number> = nextToken
+      ? { month, limit, next_token: nextToken }
+      : { month, limit };
+
+    return this.http.get<SquadOverview>(`${this.baseUrl}/overview`, { params });
   }
 
   createEvent(payload: CreateEventRequest): Observable<UsageEvent> {

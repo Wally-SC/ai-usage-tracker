@@ -16,6 +16,7 @@ check:           ## confere que API, dados e frontend respondem
 	@curl -fsS http://localhost:8080/health > /dev/null && echo "ok  /health"
 	@curl -fsS "http://localhost:8080/developers/dev-123/summary" > /dev/null && echo "ok  resumo do dev-123"
 	@curl -fsS "http://localhost:8080/developers/dev-123/events?limit=5" > /dev/null && echo "ok  eventos do dev-123"
+	@curl -fsS "http://localhost:8080/overview?limit=10" > /dev/null && echo "ok  painel da squad"
 	@curl -fsS -o /dev/null http://localhost:4200/ && echo "ok  frontend em :4200"
 	@echo "pronto para demonstrar: http://localhost:4200"
 

@@ -29,6 +29,9 @@ type EventRepository interface {
 	ListByDeveloper(ctx context.Context, developerID string, limit int, cursor string) ([]domain.Event, string, error)
 	// ListByDeveloperInMonth devolve todos os eventos do mês ("AAAA-MM", em UTC).
 	ListByDeveloperInMonth(ctx context.Context, developerID, month string) ([]domain.Event, error)
+	// ListDevelopers devolve até limit developers conhecidos, em ordem
+	// alfabética, começando depois de cursor (vazio = do início).
+	ListDevelopers(ctx context.Context, limit int, cursor string) ([]string, string, error)
 	Ping(ctx context.Context) error
 }
 
@@ -145,6 +148,61 @@ func (s *Service) MonthlySummary(ctx context.Context, developerID, month string)
 	}
 
 	return domain.Summarize(developerID, month, events), nil
+}
+
+// SquadOverview monta o resumo do mês de todos os developers conhecidos.
+//
+// Hoje são N+1 consultas: uma para listar e uma de mês por developer. Para a
+// ordem de grandeza de uma squad isso é aceitável, e tem a vantagem de nada
+// ficar guardado derivado — o número sempre vem dos eventos. Para milhares de
+// pessoas, o caminho é um agregado mensal (PK = ORG#<mês>) atualizado com ADD
+// na mesma transação da escrita, e aí o resumo vira uma Query só. Está escrito
+// em docs/PAINEL-ADMIN.md.
+//
+// Um developer registrado sem eventos no mês entra na lista zerado, em vez de
+// sumir: quem olha o painel quer saber que ele existe e não consumiu.
+func (s *Service) SquadOverview(ctx context.Context, month, limitParam, nextToken string) (domain.SquadSummary, string, error) {
+	var errs []domain.FieldError
+	if month == "" {
+		month = s.clock().UTC().Format(monthLayout)
+	}
+	if _, err := time.Parse(monthLayout, month); err != nil {
+		errs = append(errs, domain.FieldError{Field: "month", Message: "deve estar no formato AAAA-MM, ex.: 2026-12"})
+	}
+
+	limit, err := parseLimit(limitParam)
+	if err != nil {
+		errs = append(errs, domain.FieldError{Field: "limit", Message: err.Error()})
+	}
+
+	cursor, decodeErr := base64.RawURLEncoding.DecodeString(nextToken)
+	if decodeErr != nil {
+		errs = append(errs, domain.FieldError{Field: "next_token", Message: "inválido"})
+	}
+
+	if len(errs) > 0 {
+		return domain.SquadSummary{}, "", &domain.ValidationError{Errors: errs}
+	}
+
+	ids, next, err := s.repo.ListDevelopers(ctx, limit, string(cursor))
+	if err != nil {
+		return domain.SquadSummary{}, "", fmt.Errorf("listar developers: %w", err)
+	}
+
+	summaries := make([]domain.Summary, 0, len(ids))
+	for _, id := range ids {
+		events, err := s.repo.ListByDeveloperInMonth(ctx, id, month)
+		if err != nil {
+			return domain.SquadSummary{}, "", fmt.Errorf("buscar eventos de %s em %s: %w", id, month, err)
+		}
+		summaries = append(summaries, domain.Summarize(id, month, events))
+	}
+
+	var encoded string
+	if next != "" {
+		encoded = base64.RawURLEncoding.EncodeToString([]byte(next))
+	}
+	return domain.SummarizeSquad(month, summaries), encoded, nil
 }
 
 func (s *Service) Health(ctx context.Context) error {

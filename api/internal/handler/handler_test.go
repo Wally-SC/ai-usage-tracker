@@ -472,3 +472,73 @@ func TestErroInternoNaoVazaDetalhes(t *testing.T) {
 		t.Errorf("corpo do 500 = %+v; quer mensagem genérica com o request_id %s", body, id)
 	}
 }
+
+func TestOverview(t *testing.T) {
+	srv := newServer(t, repository.NewMemory())
+	for i, ev := range []struct {
+		dev, tool, ts string
+		cost          float64
+	}{
+		{"alice", "devin", "2026-12-01T10:00:00Z", 0.10},
+		{"bob", "copilot", "2026-12-02T10:00:00Z", 0.50},
+		{"bob", "copilot", "2026-12-03T10:00:00Z", 0.25},
+		{"carol", "bedrock", "2026-11-30T23:59:59Z", 9.00}, // outro mês
+	} {
+		post(t, srv, eventJSON(uuidN(i+1), ev.dev, ev.tool, ev.ts, ev.cost))
+	}
+
+	t.Run("ordena por custo decrescente e soma a squad", func(t *testing.T) {
+		resp := get(t, srv, "/overview?month=2026-12")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, quer 200", resp.StatusCode)
+		}
+		page := decode[squadPage](t, resp)
+
+		if page.Month != "2026-12" || page.TotalEvents != 3 {
+			t.Errorf("mês = %q, eventos = %d; quer 2026-12 com 3", page.Month, page.TotalEvents)
+		}
+		if page.TotalCostUSD != domain.MicroUSDFromFloat(0.85) {
+			t.Errorf("custo = %v, quer 0.85 usd", page.TotalCostUSD)
+		}
+		// carol entra zerada: está registrada, mas não consumiu em dezembro.
+		var order []string
+		for _, d := range page.Developers {
+			order = append(order, d.DeveloperID)
+		}
+		if fmt.Sprint(order) != "[bob alice carol]" {
+			t.Errorf("ordem = %v, quer [bob alice carol]", order)
+		}
+	})
+
+	t.Run("sem month usa o mês corrente", func(t *testing.T) {
+		if page := decode[squadPage](t, get(t, srv, "/overview")); page.Month != "2026-12" {
+			t.Errorf("mês = %q, quer 2026-12", page.Month)
+		}
+	})
+
+	t.Run("pagina e devolve next_token opaco", func(t *testing.T) {
+		page := decode[squadPage](t, get(t, srv, "/overview?month=2026-12&limit=2"))
+		if len(page.Developers) != 2 || page.NextToken == "" {
+			t.Fatalf("developers = %d, next = %q; quer 2 com next", len(page.Developers), page.NextToken)
+		}
+		next := decode[squadPage](t, get(t, srv, "/overview?month=2026-12&limit=2&next_token="+page.NextToken))
+		if len(next.Developers) != 1 || next.NextToken != "" {
+			t.Errorf("página 2 = %d developers, next = %q; quer 1 sem next", len(next.Developers), next.NextToken)
+		}
+	})
+
+	for _, tt := range []struct {
+		name, path string
+		want       int
+	}{
+		{"month inválido", "/overview?month=abc", http.StatusBadRequest},
+		{"limit fora da faixa", "/overview?limit=0", http.StatusBadRequest},
+		{"next_token forjado", "/overview?next_token=nao-e-base64!", http.StatusBadRequest},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if resp := get(t, srv, tt.path); resp.StatusCode != tt.want {
+				t.Errorf("status = %d, quer %d", resp.StatusCode, tt.want)
+			}
+		})
+	}
+}

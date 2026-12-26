@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -79,10 +80,27 @@ func (d *Dynamo) Save(ctx context.Context, e domain.Event) error {
 	}
 	notExists := aws.String("attribute_not_exists(PK)")
 
+	// Terceiro item: o registro do developer, para a pergunta "quem são todos"
+	// não precisar de Scan. É um Update sem condição, de propósito: um Put com
+	// attribute_not_exists cancelaria a transação inteira no segundo evento do
+	// mesmo developer, e isso viraria um 409 indevido.
+	registry := &types.Update{
+		TableName: &d.table,
+		Key: map[string]types.AttributeValue{
+			attrPK: &types.AttributeValueMemberS{Value: registryPartition},
+			attrSK: &types.AttributeValueMemberS{Value: registrySortKey(e.DeveloperID)},
+		},
+		UpdateExpression: aws.String("SET developer_id = :d"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":d": &types.AttributeValueMemberS{Value: e.DeveloperID},
+		},
+	}
+
 	err = transactWithRetry(ctx, d.client, &dynamodb.TransactWriteItemsInput{
 		TransactItems: []types.TransactWriteItem{
 			{Put: &types.Put{TableName: &d.table, Item: guard, ConditionExpression: notExists}},
 			{Put: &types.Put{TableName: &d.table, Item: item, ConditionExpression: notExists}},
+			{Update: registry},
 		},
 	})
 	if errors.Is(err, domain.ErrDuplicate) {
@@ -129,8 +147,7 @@ const (
 // transactWithRetry repete a transação quando o DynamoDB a cancela por
 // TransactionConflict. O retryer padrão do SDK não repete esse caso (o código
 // não está na lista de erros repetíveis dele), então sem isto duas escritas
-// simultâneas do mesmo event_id podem virar 500. O conflito é por item: eventos
-// diferentes, mesmo do mesmo developer, gravam itens diferentes e não conflitam.
+// simultâneas do mesmo developer podem virar 500.
 //
 // Devolve domain.ErrDuplicate quando alguma condição falhou, que é o 409, e
 // nunca repete nesse caso: a trava EVT# já existe e repetir daria o mesmo.
@@ -207,6 +224,56 @@ func (d *Dynamo) ListByDeveloper(ctx context.Context, developerID string, limit 
 		return events, sk.Value, nil
 	}
 	return events, "", nil
+}
+
+// ListDevelopers lê a partição do registro, em ordem alfabética. É uma Query
+// numa partição só, nunca um Scan. O cursor é o developer_id da última linha
+// da página anterior.
+//
+// Partição única é um ponto quente: para centenas de developers é irrelevante,
+// mas a partir de dezenas de milhares o registro precisaria ser dividido em
+// baldes (PK = DEVS#<hash % n>) e a listagem viraria n Query em paralelo.
+func (d *Dynamo) ListDevelopers(ctx context.Context, limit int, cursor string) ([]string, string, error) {
+	pk := &types.AttributeValueMemberS{Value: registryPartition}
+	in := &dynamodb.QueryInput{
+		TableName:              &d.table,
+		KeyConditionExpression: aws.String("PK = :pk AND begins_with(SK, :dev)"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":pk":  pk,
+			":dev": &types.AttributeValueMemberS{Value: registrySortPrefix},
+		},
+		// Mesmo truque do item a mais da listagem de eventos.
+		Limit: aws.Int32(int32(limit + 1)),
+	}
+	if cursor != "" {
+		in.ExclusiveStartKey = map[string]types.AttributeValue{
+			attrPK: pk,
+			attrSK: &types.AttributeValueMemberS{Value: registrySortKey(cursor)},
+		}
+	}
+
+	out, err := d.client.Query(ctx, in)
+	if err != nil {
+		return nil, "", fmt.Errorf("dynamodb Query do registro: %w", err)
+	}
+
+	ids := make([]string, 0, len(out.Items))
+	for _, it := range out.Items {
+		sk, ok := it[attrSK].(*types.AttributeValueMemberS)
+		if !ok {
+			continue
+		}
+		ids = append(ids, strings.TrimPrefix(sk.Value, registrySortPrefix))
+	}
+
+	if len(ids) > limit {
+		ids = ids[:limit]
+		return ids, ids[limit-1], nil
+	}
+	if sk, ok := out.LastEvaluatedKey[attrSK].(*types.AttributeValueMemberS); ok {
+		return ids, strings.TrimPrefix(sk.Value, registrySortPrefix), nil
+	}
+	return ids, "", nil
 }
 
 // ListByDeveloperInMonth funciona porque o SK começa com o timestamp em UTC:

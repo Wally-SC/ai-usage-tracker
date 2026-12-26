@@ -1,6 +1,6 @@
 import { HttpErrorResponse } from '@angular/common/http';
 
-import { ApiErrorBody, MonthlySummary, UsageEvent } from './usage.models';
+import { ApiErrorBody, MonthlySummary, SquadOverview, UsageEvent } from './usage.models';
 
 export type LoadMoreState =
   | { status: 'idle' }
@@ -60,3 +60,11 @@ function isApiErrorBody(body: unknown): body is ApiErrorBody {
     Array.isArray((body as { errors?: unknown }).errors)
   );
 }
+
+// Estado da visão do admin. Separado do DashboardState porque é outra
+// pergunta: lá é "um developer num mês", aqui é "a squad num mês".
+export type AdminState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'error'; messages: string[] }
+  | { status: 'success'; overview: SquadOverview; loadMore: LoadMoreState };

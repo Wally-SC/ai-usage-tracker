@@ -10,15 +10,27 @@ import (
 // Desenho single-table: uma tabela com chave composta genérica PK/SK guarda
 // dois tipos de item.
 //
-//	Evento:  PK = DEV#<developer_id>   SK = TS#<timestamp UTC>#<event_id>
-//	Trava:   PK = EVT#<event_id>       SK = META
+//	Evento:   PK = DEV#<developer_id>   SK = TS#<timestamp UTC>#<event_id>
+//	Trava:    PK = EVT#<event_id>       SK = META
+//	Registro: PK = DEVS                 SK = DEV#<developer_id>
+//
+// O registro existe porque as chaves acima não permitem a pergunta inversa —
+// "quem são todos os developers?" — sem um Scan na tabela inteira. Com ele,
+// uma Query numa partição só responde isso.
 const (
 	attrPK = "PK"
 	attrSK = "SK"
 
 	eventSortPrefix = "TS#"
 	guardSortKey    = "META"
+
+	registryPartition  = "DEVS"
+	registrySortPrefix = "DEV#"
 )
+
+func registrySortKey(developerID string) string {
+	return registrySortPrefix + developerID
+}
 
 // sortKeyLayout tem largura fixa (sempre 9 casas de nanossegundo e "Z") para a
 // ordem alfabética do SK ser igual à ordem cronológica. Com RFC3339Nano, que
