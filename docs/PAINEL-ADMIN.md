@@ -1,213 +1,340 @@
 # Painel da squad e visão da pessoa desenvolvedora
 
-> **Status: desenho, não implementado.** Está fora do escopo do case, que pede quatro rotas e uma tela.
-> Escrevi aqui como eu faria na estrutura que já existe, porque a decisão interessante não é a tela: é que
-> **a modelagem de hoje não consegue listar developers**, e resolver isso sem `Scan` muda a escrita.
+Duas telas, uma API. A pessoa desenvolvedora acompanha o próprio consumo; quem
+administra vê a squad inteira. As duas bebem do mesmo backend — a diferença
+está em **qual pergunta cada uma faz**, não em qual sistema cada uma usa.
 
-A previsão de fechamento do mês, essa sim, já está implementada (`frontend/src/app/usage/projection.ts`).
+Este documento registra o que está construído, por que está assim, e o que
+ficou de fora de propósito — com o desenho de como eu faria cada parte que
+falta, na estrutura que o projeto tem hoje.
 
 ---
 
-## 1. O que existe hoje
+## 1. O que está construído
 
-| Peça | Estado |
-|---|---|
-| `POST /events`, `GET /developers/{id}/events`, `GET /developers/{id}/summary`, `GET /health` | Prontas |
-| Tabela única, `PK = DEV#<developer_id>`, `SK = TS#<timestamp>#<event_id>`, trava `EVT#<id>` | Pronta |
-| Previsão de fechamento do mês | Pronta, calculada no frontend |
-| Listar quem são os developers | **Não existe** |
-| Papéis (admin × pessoa desenvolvedora) | **Não existe** |
+| Peça | Onde |
+| --- | --- |
+| Item-registro de developers | `api/internal/repository/keys.go`, `dynamo.go` |
+| `ListDevelopers` nos dois repositórios | `dynamo.go`, `memory.go`, coberto pelo teste de contrato |
+| Caso de uso `SquadOverview` | `api/internal/service/service.go` |
+| Agregação da squad (regra de domínio) | `api/internal/domain/squad.go` |
+| `GET /overview` | `api/internal/handler/handler.go` |
+| Tela do admin | `frontend/src/app/usage/squad-overview.ts` |
+| Seletor de perfil | `frontend/src/app/usage/usage-dashboard.html` |
+| Exportação CSV | `frontend/src/app/usage/csv.ts` |
 
-As três consultas do case sempre partem de um `developer_id` conhecido. O painel da squad precisa da pergunta
-inversa — *quem são todos* —, e é por isso que ele não é só uma tela nova.
+O que **não** está construído, e é o assunto da seção 5: autenticação. O
+seletor de perfil é um seletor, não um login.
 
 ---
 
 ## 2. O problema: listar sem `Scan`
 
-Com `PK = DEV#<developer_id>`, cada pessoa vive na sua própria partição. Não há chave que agrupe todas, então
-a única forma de descobri-las com o modelo atual seria um `Scan` na tabela inteira — exatamente o que o projeto
-evita, e por bons motivos: custo proporcional ao tamanho da tabela, não ao resultado, e latência que cresce para
-sempre.
+A modelagem responde bem à pergunta "o que esta pessoa consumiu":
+
+```
+Evento:   PK = DEV#<developer_id>   SK = TS#<timestamp>#<event_id>
+Trava:    PK = EVT#<event_id>       SK = META
+```
+
+Mas não responde à pergunta inversa — "quem são todas as pessoas?". Para isso
+só haveria `Scan`, que lê a tabela inteira, custa por item lido e piora à
+medida que a base cresce. Num painel que abre todo dia, é o tipo de consulta
+que parece barata no case e aparece na fatura em produção.
 
 ### Solução: item-registro
 
-Na mesma `TransactWriteItems` que grava o evento, gravar um terceiro item:
+Um terceiro tipo de item, numa partição conhecida:
 
 ```
-PK = DEVS
-SK = DEV#<developer_id>
-ConditionExpression: attribute_not_exists(PK)
+Registro: PK = DEVS   SK = DEV#<developer_id>
 ```
 
-A condição faz o registro acontecer **uma vez por developer**: da segunda vez em diante a condição falha.
+Listar vira uma `Query` numa partição só. Ele é escrito **dentro da mesma
+transação** que grava o evento, então não existe evento sem developer
+registrado.
 
-Só que uma condição que falha cancela a transação inteira, e hoje o `Save` traduz `ConditionalCheckFailed` em
-`409`. Então o registro não pode ir junto do evento: um segundo evento do mesmo developer viraria 409 indevido.
-Duas saídas, e eu ficaria com a segunda:
+```go
+registry := &types.Update{
+    TableName: &d.table,
+    Key: map[string]types.AttributeValue{
+        attrPK: &types.AttributeValueMemberS{Value: registryPartition},
+        attrSK: &types.AttributeValueMemberS{Value: registrySortKey(e.DeveloperID)},
+    },
+    UpdateExpression: aws.String("SET developer_id = :d"),
+    ...
+}
+```
 
-1. **Transação separada.** Um `PutItem` condicional, antes ou depois da transação do evento, cujo
-   `ConditionalCheckFailed` é esperado e ignorado. Simples, mas é uma escrita a mais em todo evento.
-2. **`Update` idempotente em vez de `Put` condicional.** Um `UpdateItem` sem condição, que só escreve
-   `last_seen`, pode entrar na mesma transação: ele nunca falha, e grava o mesmo item quantas vezes vier. O custo
-   é o mesmo de um `Put`, a transação continua de 3 itens (o teto é 100) e o `Save` não precisa distinguir
-   motivo nenhum de cancelamento.
+**É um `Update` sem condição, de propósito.** A tentação é usar um `Put` com
+`attribute_not_exists` para "só criar se não existir". Mas num
+`TransactWriteItems` uma condição que falha cancela a transação inteira: o
+segundo evento de um mesmo developer seria recusado e viraria um **409
+indevido** — o evento é novo, o developer é que não é. O `Update` é
+idempotente: escreve por cima do mesmo valor e nunca falha.
 
-Com isso, `Query` em `PK = DEVS` devolve todos os developers, numa partição só, sem `Scan`.
-
-**O limite dessa escolha, que eu diria antes de me perguntarem:** uma partição só é um ponto quente. Para
-centenas de developers é irrelevante; para dezenas de milhares, a partição estoura os 3.000 RCU de leitura e o
-`Query` passa de 1 MB. Aí o registro vira `PK = DEVS#<bucket>`, com `bucket = crc32(developer_id) % 16`, e a
-listagem são 16 `Query` em paralelo. É a mesma ideia, com uma linha a mais.
+**Ponto quente.** Todos os registros caem na mesma partição. Para uma squad, ou
+mesmo para uma área inteira, isso é irrelevante — são centenas de itens e uma
+escrita por developer novo. A partir de dezenas de milhares de developers, a
+partição vira gargalo de escrita; aí o registro é dividido em baldes
+(`PK = DEVS#<hash(id) % n>`) e a listagem vira `n` `Query` em paralelo. Está
+anotado no código, não implementado: seria complexidade sem problema.
 
 ---
 
-## 3. As rotas novas
+## 3. A rota nova
 
-| Rota | O que devolve | Como lê |
-|---|---|---|
-| `GET /developers?limit=&next_token=` | Os developers conhecidos, paginados | 1 `Query` em `PK = DEVS` |
-| `GET /overview?month=YYYY-MM` | Total da squad e uma linha por developer | ver abaixo |
+```
+GET /overview?month=AAAA-MM&limit=&next_token=
+```
 
-O `limit` e o `next_token` seguem a mesma semântica de `GET /developers/{id}/events`: padrão 20, máximo 100,
-cursor opaco, `limit` fora da faixa é `400`. Reaproveitar a regra que já existe vale mais do que inventar outra.
+Devolve o total da squad no mês e uma linha por developer, **já ordenada por
+custo decrescente**, com o mesmo formato do resumo individual:
+
+```json
+{
+  "month": "2026-12",
+  "total_cost_usd": 30.98,
+  "total_events": 15,
+  "developers": [ { "developer_id": "dev-789", "total_cost_usd": 18.29, ... } ],
+  "next_token": "ZGV2LTQ1Ng"
+}
+```
+
+Duas decisões que valem explicar:
+
+- **Developer registrado sem eventos no mês entra zerado**, em vez de sumir da
+  lista. Quem olha o painel quer justamente saber que a pessoa existe e não
+  consumiu — desaparecer da tela esconde essa informação.
+- **Quantidade não é somada entre developers.** ACU, requisição e token não
+  compartilham unidade; somar daria um número sem significado. Só custo e
+  contagem de eventos somam. É a mesma regra do resumo individual.
 
 ### O custo do `/overview`, e quando ele deixa de servir
 
-A versão direta é 1 `Query` no registro + **uma `Query` de mês por developer**. Para a squad do case, com
-dezenas de pessoas, isso é aceitável e tem a vantagem de não guardar nada derivado — o número sempre vem dos
-eventos. Para milhares de pessoas é inviável, e a resposta é o agregado mensal por squad:
+Hoje são **N+1 consultas**: uma `Query` para listar os developers da página e
+uma `Query` de mês por developer. O `limit` (10 por padrão na tela) limita o
+N de cada chamada, então o custo é previsível.
+
+Para a ordem de grandeza de uma squad isso é aceitável, e tem uma vantagem
+real: **nada fica guardado derivado**. O número sempre vem dos eventos, então
+não existe o cenário de um agregado desatualizado contradizendo a tela
+individual.
+
+A partir de milhares de pessoas, o caminho é um agregado mensal:
 
 ```
-PK = ORG#<month>        SK = DEV#<developer_id>
-atributos: total_cost_micro_usd, total_events, por ferramenta
-escrita: ADD na mesma transação do evento
+PK = ORG#2026-12   SK = DEV#<developer_id>
 ```
 
-Aí o `/overview` inteiro vira **uma** `Query`, já agregada, com custo constante. O preço é o de sempre em
-DynamoDB: contadores precisam ser mantidos em sincronia, e qualquer correção ou exclusão de evento tem de
-desfazer o contador. Eu começaria sem o agregado e só o introduziria quando o número de developers passasse da
-casa das centenas — e deixaria isso escrito, para a decisão não parecer esquecimento.
+atualizado com `ADD` na **mesma transação** da escrita do evento. Aí o resumo
+da squad vira uma `Query` só, de custo constante. A troca é assumir leitura
+derivada: se um `ADD` se perder, o painel mente até alguém reprocessar. Por
+isso eu só faria quando o N+1 doesse de verdade — e com uma rotina de
+reconciliação junto, não antes.
 
 ---
 
 ## 4. Onde cada coisa entra nas camadas
 
-A estrutura não muda: quem consome continua declarando o contrato.
+Nada novo foi inventado: cada peça entrou na camada que já existia.
 
-- **`internal/domain`** — `SquadSummary` (total da squad, lista de `DeveloperSummary`). A regra de ordenação
-  (custo decrescente) vive aqui, não no handler nem na tela, porque é regra e precisa de teste.
-- **`internal/service`** — amplia a interface do repositório com `ListDevelopers(ctx, limit, cursor)`. O service
-  orquestra: lista, pede o resumo de cada um, monta o total. É aqui que mora a decisão de ordenar e de incluir
-  quem não teve uso no mês.
-- **`internal/repository`** — a implementação em memória e a do DynamoDB ganham o mesmo método, e **o mesmo teste
-  de contrato roda contra as duas**, igual ao que já existe hoje. Esse teste é o que impede a versão em memória
-  de mentir sobre a do banco.
-- **`internal/handler`** — duas rotas novas, mesmo envelope de erro, mesmos status.
+- **`domain/squad.go`** — `SummarizeSquad` é função pura: soma e ordena. A
+  ordenação por custo decrescente é regra de negócio ("quem mais consome
+  aparece primeiro"), não detalhe de tela, então é testada aqui e a tela só
+  renderiza na ordem que recebeu.
+- **`service`** — orquestra: valida mês, `limit` e `next_token` acumulando
+  todos os erros, lista, busca mês a mês, agrega. Não conhece DynamoDB.
+- **`repository`** — a `Query` e o item-registro. A interface
+  `EventRepository` ganhou `ListDevelopers`, e **as duas** implementações
+  (Dynamo e memória) passam pelo mesmo teste de contrato, então a memória não
+  pode divergir do banco.
+- **`handler`** — traduz HTTP: querystring, status, JSON.
 
 ---
 
-## 5. Papéis: admin e pessoa desenvolvedora
+## 5. Papéis: o que existe hoje e como eu faria de verdade
 
-Não há autenticação no projeto, e eu **não** simularia uma. Fingir login é pior do que não ter: dá a impressão
-de proteção onde não existe nenhuma.
+**Hoje a tela tem um seletor de perfil — Developer / Admin — e nada mais.**
 
-O que eu faria:
+É deliberado, e é o ponto que eu quero deixar claro antes que alguém pergunte:
+autenticação não faz parte do escopo do case, e um login falso seria pior do
+que nenhum. Um campo de usuário e senha que aceita qualquer coisa dá a
+impressão de uma garantia que não existe; um seletor é honesto sobre o que é.
 
-- **Hoje, na demonstração:** um seletor de perfil na tela, dito explicitamente como substituto do login, tanto na
-  interface quanto aqui. Admin vê o painel da squad; developer vê só a própria tela, que é a que já existe.
-- **Em produção:** o `developer_id` vem do token no gateway, não do corpo nem da URL. Um middleware fino no
-  handler compara o developer pedido com o do token e responde `403` quando são diferentes, exceto para quem tem
-  o papel de admin. É o mesmo lugar onde hoje mora o `X-Request-ID`, então a camada já existe.
-- O `POST /events` passaria a ignorar o `developer_id` do corpo e usar o do token, senão qualquer um poderia
-  lançar consumo no nome de outra pessoa. Isso muda o contrato do case, e por isso ficaria para depois da entrega.
+Hoje, qualquer um que chame a API direto vê tudo. Abaixo, como eu fecharia
+isso na estrutura que o projeto tem.
+
+### Onde a identidade entra
+
+**Não vem do cliente.** O cliente nunca diz quem ele é — ele apresenta um token
+que outra coisa assinou.
+
+Em produção a API fica atrás de um **API Gateway** que valida o JWT do IdP
+corporativo (assinatura, emissor, audiência, expiração) e rejeita o que não
+presta antes de chegar no Go. Isso tira da aplicação a parte que mais dá errado
+quando é feita à mão: rotação de chave, cache de JWKS, relógio fora de hora.
+
+O que chega no handler é um token já autenticado, com as claims:
+
+```
+sub / preferred_username  -> quem é
+roles                     -> ai-usage.admin, quando for o caso
+```
+
+### Autenticação é do gateway; **autorização é da API**
+
+Essa separação é o ponto. O gateway diz "este token é legítimo". Quem decide
+*o que esse token pode ver* é a API — porque a regra ("só os próprios dados,
+salvo admin") é regra do domínio, e porque uma chamada interna que
+eventualmente contorne o gateway não pode virar acesso livre.
+
+### Em que camada, concretamente
+
+Um **middleware no pacote `handler`**, na mesma cadeia que já existe
+(`request_id -> log -> CORS -> rotas`):
+
+```go
+mux.Handle("GET /developers/{id}/events",  requireSelfOrAdmin(h.listEvents))
+mux.Handle("GET /developers/{id}/summary", requireSelfOrAdmin(h.summary))
+mux.Handle("GET /overview",                requireAdmin(h.overview))
+mux.Handle("POST /events",                 requireSelfOrAdmin(h.createEvent))
+```
+
+- `requireSelfOrAdmin` compara a claim de identidade com o `{id}` do path (e,
+  no POST, com o `developer_id` do corpo). Diferente e sem a role de admin:
+  **403**.
+- `requireAdmin` exige a role. Sem ela: **403**.
+
+**No handler, e não no service**, por um motivo simples: a identidade chega
+por HTTP, e o service não conhece HTTP. O service já recebe `developerID` como
+argumento — ele **não muda em nada**. Se um dia a autorização ficar mais rica
+(por time, por centro de custo), aí sim eu colocaria um `Caller` no
+`context.Context` e deixaria o service decidir, porque seria regra de negócio
+e não de transporte. Hoje seria acoplamento à toa.
+
+### 403 ou 404
+
+Para developer pedindo dados de outro, eu uso **403**. Um 404 vazaria menos
+(não confirma que o id existe), mas mentiria, e o 404 neste projeto já
+significa "não existe". Se houvesse requisito explícito de privacidade — não
+deixar nem descobrir quem são os ids —, aí a escolha certa seria 404 para
+tudo que não for seu, justamente para impedir enumeração.
+
+### O que eu **não** faria
+
+- `?role=admin` na querystring.
+- Um header `X-User-Id` que o cliente preenche.
+- A lista de quem é admin no `environment.ts` do frontend.
+
+Os três são a mesma coisa: confiar que o cliente pede com educação.
+
+### O frontend depois disso
+
+O seletor some. O Angular autentica com MSAL, lê as claims do token e mostra a
+aba Admin só quando a role está lá. Isso é **conveniência de tela**, não
+segurança: se alguém forçar a rota no navegador, a API responde 403 do mesmo
+jeito. A tela esconde; a API recusa.
+
+### Como eu testaria
+
+Os testes de handler já sobem um `httptest.Server`. Eu acrescentaria uma
+tabela de `(claims, rota, status esperado)` cobrindo: developer vendo o próprio
+(200), developer vendo o de outro (403), developer no `/overview` (403), admin
+em qualquer um (200), sem token (401). São os casos em que um erro passa
+despercebido justamente por serem o caminho que ninguém exercita à mão.
+
+### Auditoria
+
+Toda leitura de admin sobre dados de outra pessoa vira linha de log com quem
+pediu, de quem era o dado e qual rota. O `slog` já carrega `request_id`, então
+é um campo a mais na mesma estrutura — não é peça nova.
 
 ---
 
 ## 6. A tela
 
-Uma rota nova no Angular, reaproveitando o que já existe:
+Um número grande (custo da squad no mês) com a **previsão de fechamento**
+embaixo, e uma tabela com uma linha por developer: custo, participação,
+eventos e previsão individual.
 
-- `SummaryCards` serve igual para a squad: é o mesmo formato de resumo, com outro título.
-- A tabela de developers é a tabela por ferramenta com outras colunas — participação no custo, mix de
-  ferramentas, previsão, última atividade.
-- `projectMonthEnd` já está pronto e vale tanto para uma pessoa quanto para o total da squad.
-- Os estados de carregando, erro e vazio seguem a união discriminada que a tela de hoje usa; nada novo.
+Sem teto e sem alerta de estouro, porque não foi isso que se pediu: o que a
+tela responde é "quanto está e quanto deve fechar", não "você passou do
+limite". A previsão é a mesma função `projectMonthEnd` da tela individual —
+proporção simples pelos dias decorridos, nula quando o mês já fechou ou ainda
+não começou.
 
-O que a pessoa desenvolvedora vê continua sendo a tela atual: o consumo dela, o custo e a previsão de fechamento.
-Sem teto e sem alerta — o pedido foi acompanhar, não restringir.
+A barra de participação é proporcional ao **maior consumo**, não ao total: com
+muita gente na lista, uma barra proporcional ao total ficaria invisível em
+todas as linhas.
+
+Clicar num developer desce para a visão individual dele. É o mesmo componente
+de sempre — o painel não duplicou nenhuma tela.
 
 ---
 
 ## 7. Exportação dos dados
 
-Pedido para o painel do admin. Entre XML, planilha e CSV, **CSV é a escolha óbvia** aqui, e vale explicar por quê:
+O botão **Exportar CSV** gera o arquivo no próprio navegador, a partir do que
+já está carregado. Nenhuma rota nova, nenhuma consulta a mais.
 
-| Formato | Esforço | Problema |
-|---|---|---|
-| **CSV** | `encoding/csv` da biblioteca padrão, algumas linhas, streaming | Nenhum relevante; o Excel abre direto |
-| XLSX | Precisa de biblioteca de terceiro, monta um zip de XML em memória | Dependência nova só para isso, e mais código para defender |
-| XML | `encoding/xml` da padrão, mas ninguém consome XML para planilha | O Excel importa mal; resolve menos que o CSV |
+Duas escolhas que parecem detalhe e não são:
 
-### Como eu faria
+- **Separador `;`**. O Excel em pt-BR usa vírgula como separador decimal e por
+  isso lê CSV separado por ponto e vírgula. Com `,` o arquivo abre com tudo
+  numa coluna só.
+- **BOM UTF-8 no começo.** Sem ele, o Excel no Windows lê como Windows-1252 e
+  "Previsão" vira "PrevisÃ£o".
 
-Um parâmetro na rota que já existe, em vez de rota nova:
+Os números saem com ponto decimal, que é o que o Excel entende como número ao
+importar — e não com a formatação de tela.
 
-```
-GET /overview?month=2026-12&format=csv
-GET /developers/{id}/events?format=csv
-```
+**Por que CSV e não XLSX ou XML.** XLSX precisaria de biblioteca no frontend ou
+de uma rota nova gerando binário no backend, para entregar a mesma informação.
+XML precisaria de um schema combinado com alguém que fosse consumi-lo, e não há
+esse alguém. CSV abre no Excel, no Power BI, no pandas e no `COPY` de qualquer
+banco.
 
-- `Content-Type: text/csv; charset=utf-8` e `Content-Disposition: attachment; filename="consumo-2026-12.csv"`.
-- Escrita direto no `http.ResponseWriter` com `csv.NewWriter`, sem montar tudo em memória: a listagem já é
-  paginada por `LastEvaluatedKey`, então dá para ir escrevendo linha a linha enquanto as páginas chegam.
-- O handler escolhe o formato; o service e o repositório não mudam. Isso mantém a regra de que formatação é
-  problema da borda.
+**O ângulo que importa:** isso tira o dado de dentro da tela. Deixa de ser um
+painel para ser fonte — o mesmo arquivo alimenta um relatório de rateio por
+área, um histórico mensal, um modelo de previsão. É o primeiro passo de um
+pipeline, não um botão de conveniência.
 
-**Dois detalhes que só aparecem na prática, e que eu já deixaria resolvidos:** o Excel em português espera
-**ponto e vírgula** como separador, não vírgula, senão joga a linha inteira numa célula só; e sem **BOM UTF-8**
-no começo do arquivo ele estraga os acentos. São duas linhas de código e evitam o "mas abriu tudo torto".
+### Como eu evoluiria
 
-### Por que isso importa além do botão
-
-Com a exportação, o consumo deixa de ser um número que só existe na tela e vira **fonte para uma base**. Um CSV
-por mês depositado num bucket já é o suficiente para um catálogo ler o schema e uma consulta SQL rodar por cima,
-sem nada ser reprocessado à mão. É também o motivo prático de preferir CSV a planilha: qualquer ferramenta de
-pipeline lê CSV nativamente, enquanto `.xlsx` quase sempre exige uma etapa de conversão antes.
-
-O passo seguinte natural, se isso virar rotina, não é exportar maior: é publicar o evento num fluxo contínuo
-(DynamoDB Streams) e deixar a base se alimentar sozinha. A exportação resolve o caso de hoje; o stream resolve o
-de quando alguém pedir o dado atualizado sem precisar clicar.
-
-### A alternativa mais barata ainda
-
-Gerar o CSV **no próprio frontend**, a partir do que já está carregado, com um `Blob` e um link de download.
-Custo quase zero e nenhuma mudança na API. O limite é claro: exporta só o que está na tela, não o mês inteiro.
-Eu começaria por aqui para a demonstração e deixaria a rota com `format=csv` como o caminho de verdade, porque é
-ela que serve para quem quer o dado completo ou automatizado.
+1. **`?format=csv` na própria API.** Quando o export precisar do mês inteiro de
+   todo mundo, e não só da página carregada, ele tem que sair do servidor: o
+   handler negocia pelo parâmetro (ou pelo `Accept`), e o service não muda.
+2. **DynamoDB Streams → Firehose → S3, particionado por mês.** Aí o dado
+   histórico sai do DynamoDB, que é bom para ler por chave e caro para varrer,
+   e vai para onde análise é barata. Glue cataloga, Athena consulta, Power BI
+   lê do Athena. O painel continua servindo a leitura operacional e a análise
+   deixa de competir com ele pela mesma tabela.
 
 ---
 
-## 8. O que fica de fora, de propósito
+## 8. O que ficou de fora, de propósito, e como eu faria
 
-| Item | Por quê |
-|---|---|
-| Autenticação de verdade | Precisa de provedor de identidade; não dá para resolver dentro do case sem fingir |
-| Teto ou bloqueio por consumo | Decidido explicitamente: a tela informa e projeta, não restringe |
-| Agregados pré-calculados | Só valem a partir de centenas de developers; antes disso é complexidade sem retorno |
-| Histórico de vários meses na mesma tela | A consulta existiria, mas a leitura visual muda bastante e não é o pedido |
+| O que falta | Por que ficou fora | Como eu faria |
+| --- | --- | --- |
+| Autenticação e autorização | Fora do escopo do case; login falso é pior que nenhum | Seção 5 |
+| Agregado `ORG#<mês>` | Resolveria um N+1 que ainda não dói | `ADD` na mesma transação do evento + rotina de reconciliação |
+| Baldes no registro | Ponto quente só a partir de dezenas de milhares de developers | `PK = DEVS#<hash % n>` e `n` `Query` em paralelo |
+| Export do mês inteiro pelo servidor | O export da página resolve a demanda atual | `?format=csv` no handler |
+| Histórico fora do DynamoDB | Não há volume que justifique | Streams → Firehose → S3 → Glue/Athena |
+| Remover developer do registro | Nada apaga evento hoje | Item com `active: false`, filtrado na listagem — nunca `Delete`, para não perder o histórico |
+| Agrupar por time ou centro de custo | Não existe esse dado no evento | Campo novo no evento + item-registro por time; o `/overview` ganharia `?team=` |
+| Alerta de estouro | Pedido explícito de não ter teto | EventBridge diário sobre o agregado, notificando por SNS |
 
 ---
 
 ## 9. Em que ordem eu faria
 
-1. `Update` idempotente do registro `DEVS` na transação do evento, com teste de contrato nas duas implementações.
-2. `GET /developers`, reaproveitando a paginação que já existe.
-3. `GET /overview`, na versão sem agregado, com o cálculo e a ordenação testados no domínio.
-4. A tela, reaproveitando `SummaryCards` e `projectMonthEnd`.
-5. O middleware de papel, já pronto para receber o token quando ele existir.
-6. Exportação: o botão de CSV no frontend primeiro, depois o `format=csv` na rota.
-7. Só então, e só se o volume pedir, o agregado `ORG#<month>`.
-
-Os passos 1 a 3 são os que eu levaria para uma conversa técnica: é onde está a decisão de modelagem, e é a parte
-que eu consigo defender linha a linha.
+1. Item-registro na transação — sem ele nada mais é possível sem `Scan`. ✅
+2. `ListDevelopers` nos dois repositórios, pelo teste de contrato. ✅
+3. `SummarizeSquad` no domínio, com a ordenação testada. ✅
+4. `GET /overview` com paginação. ✅
+5. Tela do admin reaproveitando os componentes existentes. ✅
+6. Exportação CSV. ✅
+7. **Autenticação e autorização** — o próximo passo, e o único que eu não
+   entregaria sem o IdP real na frente.

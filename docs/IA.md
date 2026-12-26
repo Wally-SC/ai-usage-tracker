@@ -79,6 +79,9 @@ resultado. A direção e o critério de aceite são meus; o que a IA entregou fo
 | Rodar `-race` sem gcc no Windows | Descrevi a limitação do meu ambiente e pedi uma saída | Target `test` no Dockerfile e serviço `tests` no compose; `-race` executado no container e no CI |
 | Provar que o repositório em memória equivale ao DynamoDB | Pedi **um** conjunto de casos rodado contra as duas implementações | O teste rodado contra a versão antiga do `dynamo.go` **falha** no caso do `next_token`; com a correção, passa |
 | Tela consumindo a API com estados explícitos | Pedi estado como união discriminada, 404 como vazio e paginação por `next_token` | `ng test`, `ng build` de produção e a tela aberta no navegador percorrendo cada estado |
+| Listar todos os developers sem `Scan`, para o painel do admin | Levei o problema, não a solução: a modelagem de hoje responde "o que esta pessoa consumiu" e não "quem são todas". Pedi as opções com o custo de cada uma | Escolhi o item-registro na mesma transação do evento. **Exigi que fosse `Update` sem condição**: um `Put` com `attribute_not_exists` cancelaria a transação no segundo evento da mesma pessoa e viraria um 409 indevido. Teste de contrato cobrindo exatamente esse caso, nas duas implementações |
+| Separar o que o admin vê do que cada pessoa vê, sem duplicar tela | Pedi que as duas visões bebessem da mesma API, e que a ordenação por custo fosse regra de domínio e não da tela | `SummarizeSquad` testada no domínio (ordem, desempate, totais); a tela só renderiza na ordem que recebeu. Testes de componente cobrindo os dois perfis |
+| Exportar o painel em formato que abra no Excel em pt-BR | Pedi o caminho mais simples que funcionasse de verdade, e perguntei o que quebra | O detalhe que eu não sabia e verifiquei: separador `;` (o Excel pt-BR usa vírgula decimal) e BOM UTF-8 (sem ele, "Previsão" vira "PrevisÃ£o"). Baixei o arquivo pelo navegador e conferi os bytes |
 | Encontrar divergências entre o código e a minha especificação | Rodei o agente revisor e pedi auditoria do repositório contra o prompt original | As divergências achadas estão na §5; eu decidi quais corrigir e exigi um teste por correção |
 
 **Documentação em vez de memória:** antes de escrever o repositório, a IA consultou via Context7 o `BaseEndpoint`,
@@ -97,6 +100,10 @@ compila.
   mesmo `event_id` (409) e `/health`.
 - **Li o código das camadas** e consigo explicar o caminho de uma requisição do handler até o DynamoDB, incluindo
   por que a interface do repositório está declarada no service.
+- **Exigi que o que não foi feito ficasse escrito:** autenticação não entrou, e a tela tem um seletor de perfil,
+  não um login. Pedi que isso estivesse explícito na tela, no README e no `docs/PAINEL-ADMIN.md`, junto com o
+  desenho de como eu fecharia — gateway validando o JWT, autorização em middleware do `handler`, e por que não no
+  service. Um login falso seria pior que nenhum.
 - **Revisei e assumo as decisões:** chaves `PK`/`SK` e a trava `EVT#`, micro-USD, `404` × `200` zerado no resumo,
   CORS restrito em vez de proxy no nginx, e `limit` inválido respondendo 400 em vez de truncar.
 

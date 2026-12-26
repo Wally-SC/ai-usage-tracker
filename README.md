@@ -159,9 +159,10 @@ curl -s -X POST localhost:8080/events -d '{"event_id":"x","tool":"gpt","quantity
 | Registrar evento | `POST /events` | 201 | 400 validação · 409 `event_id` repetido · 413 body > 1 MiB |
 | Listar eventos | `GET /developers/{id}/events?limit=20&next_token=…` | 200 | 400 parâmetro inválido · 404 developer sem dados |
 | Resumo do mês | `GET /developers/{id}/summary?month=2026-12` | 200 | 400 `month` inválido · 404 developer sem dados |
+| Resumo da squad | `GET /overview?month=2026-12&limit=10&next_token=…` | 200 | 400 parâmetro inválido |
 | Saúde | `GET /health` | 200 | 503 se a tabela não responde |
 
-A API serve **só** essas quatro rotas, na porta **8080**. Abrir `http://localhost:8080/` no navegador responde
+A API serve **só** essas cinco rotas, na porta **8080**. Abrir `http://localhost:8080/` no navegador responde
 `404` com `{"errors":[{"message":"rota não encontrada"}]}`: é o comportamento esperado, não uma falha. Para
 conferir se a API está de pé, use `http://localhost:8080/health`.
 
@@ -216,7 +217,7 @@ Do mais recente para o mais antigo. `limit` tem padrão 20 e aceita de 1 a 100. 
  "next_token":"MjAyNi0xMi0xMFQwOTow…"}
 ```
 
-O `next_token` só aparece quando existe mesmo outra página (ver §5.4). Erros de `developer_id`, `limit` e
+O `next_token` só aparece quando existe mesmo outra página (ver §5.5). Erros de `developer_id`, `limit` e
 `next_token` vêm juntos numa única resposta.
 
 ### `GET /developers/{id}/summary`
@@ -233,6 +234,36 @@ Sem `month`, usa o mês corrente (UTC). Como o resumo é calculado: §6.
 
 Não existe total de `quantity`: cada ferramenta mede numa unidade (`devin` = ACUs, `copilot` = requisições,
 `bedrock` = tokens), e somar unidades diferentes não tem significado. Num mês sem eventos, `last_activity` é `null`.
+
+### `GET /overview`
+
+O mês inteiro, de todos os developers: é o que o painel do admin consome. Uma linha por developer, no mesmo
+formato do resumo individual, **já ordenada por custo decrescente** pela API (ordenar é regra de negócio, não
+detalhe de tela: está em `domain.SummarizeSquad`, testada lá).
+
+```bash
+curl -s "http://localhost:8080/overview?month=2026-12&limit=10"
+```
+
+```json
+{
+  "month": "2026-12",
+  "total_cost_usd": 30.98,
+  "total_events": 15,
+  "developers": [
+    {"developer_id": "dev-789", "month": "2026-12", "total_cost_usd": 18.29, "total_events": 5, "by_tool": {...}, "last_activity": "..."},
+    {"developer_id": "dev-901", "month": "2026-12", "total_cost_usd": 0, "total_events": 0, "by_tool": {...}, "last_activity": null}
+  ],
+  "next_token": "ZGV2LTQ1Ng"
+}
+```
+
+- **Developer registrado sem eventos no mês entra zerado**, em vez de sumir da lista: quem abre o painel quer
+  justamente saber que a pessoa existe e não consumiu.
+- **Quantidade não é somada entre developers** — ACU, requisição e token não compartilham unidade. Só custo e
+  eventos somam. É a mesma regra do resumo individual.
+- Sem `404`: uma squad sem nenhum developer registrado é um painel zerado, não um erro.
+- A listagem de developers é uma `Query` numa partição só (`PK = DEVS`), nunca um `Scan` — veja §5.4.
 
 ### `GET /health`
 
@@ -360,28 +391,30 @@ as requisições em andamento por até 10 s. O **Docker é multi-stage**, com bi
 
 ## 5. Modelagem do DynamoDB
 
-### Um evento, dois itens, uma transação
+### Um evento, três itens, uma transação
 
 ```mermaid
 flowchart LR
     post["POST /events<br/>event_id, developer_id, tool,<br/>quantity, cost_usd, timestamp"]
 
-    subgraph tx["Uma TransactWriteItems: ou grava os dois, ou nenhum"]
+    subgraph tx["Uma TransactWriteItems: ou grava os três, ou nenhum"]
         direction TB
         g["Trava<br/>PK = EVT#&lt;event_id&gt;<br/>SK = META<br/>condição: attribute_not_exists(PK)"]
         e["Evento<br/>PK = DEV#&lt;developer_id&gt;<br/>SK = TS#&lt;timestamp UTC&gt;#&lt;event_id&gt;<br/>cost_micro_usd como inteiro"]
+        r["Registro<br/>PK = DEVS<br/>SK = DEV#&lt;developer_id&gt;<br/>Update sem condição: idempotente"]
     end
 
     post --> tx
     g -->|"condição falhou =<br/>event_id repetido"| c409["409 Conflict<br/>nada é gravado"]
     e -->|"SK de largura fixa:<br/>ordem alfabética = ordem no tempo"| q1["GET events<br/>Query + ScanIndexForward=false"]
     e -->|"begins_with(SK, TS#2026-12-)"| q2["GET summary<br/>Query do mês, soma em memória"]
+    r -->|"Query numa partição só,<br/>nunca Scan"| q3["GET overview<br/>lista a squad e resume mês a mês"]
 
     classDef box fill:#eef3fb,stroke:#003399,color:#101b33
     classDef store fill:#fff2e6,stroke:#ec7000,color:#101b33
     classDef warn fill:#ffe9e9,stroke:#b4232f,color:#101b33
-    class post,q1,q2 box
-    class g,e store
+    class post,q1,q2,q3 box
+    class g,e,r store
     class c409 warn
 ```
 
@@ -392,7 +425,9 @@ Uma tabela `ai-usage-events` (single-table), chaves genéricas `PK` (partition) 
 
 | Item | `PK` | `SK` | Para quê |
 |---|---|---|---|
-| Evento | `DEV#<developer_id>` | `TS#<timestamp UTC>#<event_id>` | Todas as consultas |
+| Evento | `DEV#<developer_id>` | `TS#<timestamp UTC>#<event_id>` | Todas as consultas de uma pessoa |
+| Trava | `EVT#<event_id>` | `META` | Idempotência: o 409 (§5.3) |
+| Registro | `DEVS` | `DEV#<developer_id>` | Listar quem existe, sem `Scan` (§5.4) |
 
 Atributos do evento: `event_id`, `developer_id`, `tool`, `quantity`, `cost_micro_usd` (inteiro) e `timestamp` (UTC, RFC 3339).
 
@@ -405,10 +440,11 @@ Atributos do evento: `event_id`, `developer_id`, `tool`, `quantity`, `cost_micro
 
 | Consulta | Operação |
 |---|---|
-| Gravar evento (409 se repetido) | `TransactWriteItems` com dois `Put`, ambos com `attribute_not_exists(PK)` |
+| Gravar evento (409 se repetido) | `TransactWriteItems` com dois `Put` (`attribute_not_exists(PK)`) e um `Update` sem condição no registro |
 | Eventos de um developer, mais recente primeiro | `Query PK = DEV#dev-123 AND begins_with(SK, "TS#")`, `ScanIndexForward=false`, `Limit = limit + 1` |
 | Eventos de um developer num mês (resumo) | `Query PK = DEV#dev-123 AND begins_with(SK, "TS#2026-12-")`, paginando até o fim |
 | Developer existe? (404 do resumo) | `Query PK = DEV#dev-123 AND begins_with(SK, "TS#")`, `Limit = 2` |
+| Quem são todos os developers? (painel) | `Query PK = DEVS AND begins_with(SK, "DEV#")`, `Limit = limit + 1` |
 
 ### 5.3 Idempotência: por que um item-trava
 
@@ -418,7 +454,27 @@ na tabela, e a transação garante **tudo ou nada**: se a trava já existe, o ev
 resumo não conta duas vezes. A detecção lê `TransactionCanceledException.CancellationReasons` procurando
 `ConditionalCheckFailed`.
 
-### 5.4 Paginação
+### 5.4 Registro de developers: listar sem `Scan`
+
+A modelagem acima responde muito bem "o que esta pessoa consumiu" e **não responde** "quem são todas as
+pessoas" — para isso só haveria `Scan`, que lê a tabela inteira, custa por item lido e piora conforme a base
+cresce. Num painel que abre todo dia, é o tipo de consulta que parece barata no case e aparece na fatura.
+
+Por isso o terceiro item, `PK = DEVS` / `SK = DEV#<developer_id>`, escrito **na mesma transação** do evento:
+não existe evento sem developer registrado.
+
+> **Por que `Update` e não `Put` com `attribute_not_exists`.** Num `TransactWriteItems`, uma condição que falha
+> cancela a transação **inteira**. Com `Put` condicional, o segundo evento de uma mesma pessoa seria recusado e
+> viraria um **409 indevido** — o evento é novo, o developer é que não é. O `Update` sem condição é idempotente:
+> escreve o mesmo valor por cima e nunca falha. O teste de contrato cobre exatamente esse caso, nas duas
+> implementações.
+
+**Ponto quente:** todos os registros caem na mesma partição. Para uma squad, ou uma área, é irrelevante — são
+centenas de itens e uma escrita por developer novo. A partir de dezenas de milhares, a partição vira gargalo de
+escrita e o caminho é dividir em baldes (`PK = DEVS#<hash(id) % n>`), listando com `n` `Query` em paralelo.
+Está anotado no código e **não** implementado: seria complexidade sem problema.
+
+### 5.5 Paginação
 
 O `next_token` é o `SK` do último item devolvido, em base64url. O `PK` **não** vai no token: ele é refeito a
 partir do `{id}` da URL, então um token não serve para ler outro developer. Um token forjado é rejeitado com 400
@@ -428,7 +484,7 @@ O repositório pede **`limit + 1`** itens. Com `Limit = N` exato, o DynamoDB dev
 quando não sobra nada, e o cliente receberia um token que leva a uma página vazia. O item extra diz se há mesmo
 outra página. O teste de contrato cobre esse caso e falha com o código antigo (§9).
 
-### 5.5 Alternativas consideradas
+### 5.6 Alternativas consideradas
 
 | Alternativa | Por que não |
 |---|---|
@@ -471,6 +527,20 @@ Uma tela com:
 - histórico de eventos em páginas de 5, com **"Carregar mais eventos"** via `next_token` (5 por página para a
   paginação já aparecer com os dados do seed).
 
+E um **seletor de perfil** no cabeçalho, com duas visões sobre a mesma API:
+
+| Perfil | O que vê |
+|---|---|
+| Developer | Só o próprio consumo: resumo do mês, previsão de fechamento, quebra por ferramenta e histórico |
+| Admin | A squad inteira em `GET /overview`: custo total, previsão, e uma linha por developer com custo, participação, eventos e previsão individual. Clicar num developer desce para a visão individual dele |
+
+O painel do admin também exporta o que está na tela em **CSV** (separador `;` e BOM UTF-8, que é o que o Excel
+em pt-BR espera; números com ponto decimal, para o Excel lê-los como número).
+
+> **O seletor é um seletor, não um login.** Autenticação está fora do escopo do case, e um login falso daria a
+> impressão de uma garantia que não existe. Quem decide o papel em produção é o token no gateway, não a tela.
+> Onde a checagem entraria, em que camada, e por que no handler e não no service: **[docs/PAINEL-ADMIN.md §5](docs/PAINEL-ADMIN.md)**.
+
 | Arquivo (`frontend/src/app/usage/`) | Papel |
 |---|---|
 | `usage.models.ts` | Interfaces que espelham exatamente o JSON da API (snake_case incluso) |
@@ -480,6 +550,8 @@ Uma tela com:
 | `usage-dashboard.*` | Container: filtros, atalhos, paginação e orquestração |
 | `event-composer.ts` | Formulário de registro de evento |
 | `summary-cards.ts`, `tool-table.ts`, `recent-events.ts` | Apresentação pura, recebem dados via `input()` |
+| `squad-overview.ts` | Painel do admin: total da squad, previsão e a tabela por developer |
+| `csv.ts` | Monta o CSV do painel (função pura, testada à parte do componente) |
 | `format.ts` | Formatação (`Intl`, pt-BR, USD, percentual), fora dos templates |
 
 | Decisão | Motivo |
@@ -490,6 +562,9 @@ Uma tela com:
 | "Carregar mais" com `next_token` | Anexa a próxima página sem duplicar; se falhar, mostra o erro na própria lista sem perder o que já carregou |
 | **CORS restrito, não proxy** | O frontend chama a API em `http://localhost:8080` (token `API_BASE_URL`, trocável no `app.config.ts`). A API libera só a origem `CORS_ALLOWED_ORIGIN` e responde o preflight `OPTIONS`; `*` é recusado no startup. A alternativa seria o nginx fazer proxy de `/api` (uma origem só, sem CORS): ficou de fora para a API ser consumível direto, como pedido |
 | Cards e tabela seguem o mês; o histórico é de todos os meses | O título da tabela diz "(todos os meses)" para não confundir |
+| Painel do admin **reaproveita** `projectMonthEnd` e os componentes existentes | A previsão da squad e a de uma pessoa são a mesma conta; duplicar daria dois números que podem divergir |
+| Barra de participação proporcional ao **maior** consumo, não ao total | Com muita gente na lista, uma barra proporcional ao total ficaria invisível em todas as linhas |
+| CSV gerado no navegador, não numa rota nova | O dado já veio da API; gerar aqui não custa rota nem consulta. Quando o export precisar do mês inteiro, e não da página carregada, ele vira `?format=csv` no handler |
 | `ChangeDetectionStrategy.OnPush` explícito | Já é o padrão no Angular 22; declarado mesmo assim para seguir a regra do projeto e funcionar igual em versões anteriores |
 
 ---
@@ -524,6 +599,12 @@ Duas escritas simultâneas nos mesmos itens fazem o DynamoDB cancelar a transaç
 Por isso o `Save` repete a transação até 3 vezes, com espera crescente e respeitando o cancelamento do contexto.
 Quando o motivo é `ConditionalCheckFailed` não há repetição: a trava `EVT#` já existe e a resposta é 409.
 
+Esse retry passou a importar mais depois do item-registro de developers (§5.4): dois eventos simultâneos da
+**mesma pessoa** gravam itens de evento diferentes, mas tocam o **mesmo** item de registro, que é exatamente a
+situação em que o `TransactionConflict` aparece. O registro é um `Update` sem condição justamente para esse
+encontro não virar um 409 indevido — ele é idempotente, escreve o mesmo valor por cima e nunca falha por
+condição.
+
 ---
 
 ## 9. Estratégia de testes
@@ -533,11 +614,14 @@ Quando o motivo é `ConditionalCheckFailed` não há repetição: a trava `EVT#`
 | Validação | `domain/event_test.go` | Cada regra isolada, limites (custo 0 válido, timestamp exatamente "agora" válido), `NaN`/`Inf`, teto de custo, **acúmulo dos 6 erros**, normalização (UUID minúsculo, UTC, trim), `-03:00` virando o mês em UTC e conversão exata para micro-USD (28.13 → 28130000) |
 | Resumo | `domain/summary_test.go` | Totais e quebra por ferramenta, 0.1 + 0.2 = 0.3, 1 milhão de micro-transações somando exatamente US$ 1, `last_activity` em UTC, e o contrato JSON: `by_tool` objeto com as 3 chaves, `last_activity: null` no mês vazio e **sem** total de quantity |
 | Configuração | `config/config_test.go` | Padrões, leitura do ambiente e todos os erros de configuração reportados juntos (`CORS_ALLOWED_ORIGIN=*` recusado) |
-| Rotas HTTP | `handler/handler_test.go` | A pilha real (handler → service → Memory): 201/400/404/405/409/413, dois campos com tipo errado, ordem decrescente, `limit` padrão e máximo, paginação sem repetição, mês corrente, mês sem uso, `/health` 200/503, CORS (origem permitida, preflight, outra origem bloqueada), `X-Request-ID` (gerado, reaproveitado, recusado se inválido) e 500 sem vazar o erro interno |
-| **Contrato do repositório** | `repository/contract_test.go` | O **mesmo** conjunto de casos contra Memory e DynamoDB (LocalStack): duplicado não grava nada, ordem, `next_token` com limite exato, páginas sem repetição, cursor forjado, fronteiras do mês em UTC e **8 escritas concorrentes** do mesmo `event_id` sob `-race` |
+| Rotas HTTP | `handler/handler_test.go` | A pilha real (handler → service → Memory): 201/400/404/405/409/413, `/overview` (ordem, totais, mês corrente, paginação, `month`/`limit`/`next_token` inválidos), dois campos com tipo errado, ordem decrescente, `limit` padrão e máximo, paginação sem repetição, mês corrente, mês sem uso, `/health` 200/503, CORS (origem permitida, preflight, outra origem bloqueada), `X-Request-ID` (gerado, reaproveitado, recusado se inválido) e 500 sem vazar o erro interno |
+| **Contrato do repositório** | `repository/contract_test.go` | O **mesmo** conjunto de casos contra Memory e DynamoDB (LocalStack): duplicado não grava nada, ordem, `next_token` com limite exato, páginas sem repetição, cursor forjado, fronteiras do mês em UTC, **8 escritas concorrentes** do mesmo `event_id` sob `-race` e o registro de developers (ordem alfabética, sem repetir no segundo evento da mesma pessoa, paginado) |
+| Squad | `domain/squad_test.go` | Soma de custo e eventos, ordenação por custo decrescente, desempate pelo `developer_id` e lista vazia serializando como `[]` |
 | Service Angular | `usage-api.spec.ts` | URL e parâmetros (com `HttpTestingController`), `next_token`, `POST /events`, propagação do 404 |
 | Tela | `usage-dashboard.spec.ts` | O que renderiza em cada estado: inicial, carregando, sucesso, atalhos, paginação, vazio (404), erro (400 e 503 + "Tentar novamente") e mês sem uso |
 | Registro de evento | `event-composer.spec.ts` | Envio do formulário e tratamento da resposta |
+| Painel do admin | `admin-overview.spec.ts` | Não chama `/overview` antes de entrar no perfil; lista na ordem da API; developer sem consumo aparece marcado; troca de mês rebusca; clique desce para a visão individual; paginação soma os totais das páginas; erro com "Tentar novamente" |
+| Exportação CSV | `csv.spec.ts` | BOM, separador `;`, ponto decimal, escape de aspas e separador no id, mês sem atividade e nome do arquivo |
 
 **Sem mocks:** os testes de handler usam o repositório em memória, que é uma implementação real da interface.
 Que ele se comporta como o DynamoDB é provado pelo teste de contrato, rodado contra os dois.
@@ -602,9 +686,11 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 | Item | Estado | Como eu faria |
 |---|---|---|
 | Resumo em volume alto | Lê todos os eventos do mês | Contadores por mês atualizados na mesma transação da escrita, ou DynamoDB Streams + agregação assíncrona |
-| Autenticação | Inexistente | Token no gateway; o `developer_id` viria do token, não do corpo |
+| **Autenticação e autorização** | Inexistente. A tela tem um seletor de perfil (Developer/Admin), que é um seletor e não um login: hoje qualquer um que chame a API direto vê tudo | JWT do IdP corporativo validado no **API Gateway** (assinatura, emissor, audiência, expiração), e a **autorização na API**, num middleware do pacote `handler`: `requireSelfOrAdmin` compara a claim de identidade com o `{id}` do path e devolve **403** se diferirem; `requireAdmin` protege o `/overview`. No handler e não no service, porque a identidade chega por HTTP e o service não conhece HTTP — ele já recebe `developerID` como argumento e não mudaria em nada. O desenho completo, com o que eu **não** faria (`?role=admin`, header que o cliente preenche, lista de admins no frontend), 403 vs 404, os testes e a auditoria, está em **[docs/PAINEL-ADMIN.md §5](docs/PAINEL-ADMIN.md)** |
 | URL da API no frontend | Valor padrão `http://localhost:8080` na fábrica do `API_BASE_URL` (trocável por provider, mas fixo no build) | Ler de configuração em tempo de execução: um `config.json` servido pelo nginx e buscado no bootstrap, ou substituição da variável na entrada do contêiner, para a mesma imagem servir qualquer ambiente |
-| Painel da squad (admin) e papéis | Não existe: a modelagem de hoje não lista developers sem `Scan` | Item-registro `PK=DEVS` gravado na transação do evento, mais `GET /developers` e `GET /overview`. O desenho completo, com o custo de cada opção e o que fica de fora, está em **[docs/PAINEL-ADMIN.md](docs/PAINEL-ADMIN.md)** |
+| Agregado mensal da squad | **Feito**, mas com N+1: `GET /overview` faz uma `Query` para listar a página de developers e uma por developer para o mês. O `limit` limita o N, e nada fica guardado derivado | Item `PK=ORG#<mês>` atualizado com `ADD` na mesma transação do evento: o resumo vira uma `Query` só, de custo constante. A troca é assumir leitura derivada, então eu faria junto com uma rotina de reconciliação — e só quando o N+1 doer. **[docs/PAINEL-ADMIN.md §3](docs/PAINEL-ADMIN.md)** |
+| Registro de developers em escala | **Feito** com uma partição só (`PK=DEVS`), que é ponto quente de escrita | A partir de dezenas de milhares de developers, dividir em baldes (`PK=DEVS#<hash % n>`) e listar com `n` `Query` em paralelo |
+| Export do mês inteiro | O CSV exporta a página carregada, no navegador | `?format=csv` no próprio handler quando precisar do mês inteiro; e, para histórico, DynamoDB Streams → Firehose → S3 particionado, com Glue/Athena por cima, tirando a análise de cima da tabela operacional |
 | Ingestão em lote | Um evento por requisição, uma transação cada | `POST /events` aceitando array, em transações de até 50 eventos (o teto de 100 itens dividido pela trava), com resultado por item: lote tudo-ou-nada faria um duplicado derrubar os demais |
 
 ### Roteiro sugerido para os 15 minutos da apresentação
@@ -612,7 +698,7 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 | Tempo | Bloco | O que mostrar |
 |---|---|---|
 | ~2 min | Visão geral | Arquitetura em 3 camadas (`handler` → `service` → `repository`) + subida com `docker compose up --build` |
-| ~5 min | Demonstração ao vivo | Abrir `:4200`, consultar `dev-123`/`dev-789`, registrar novo evento (`POST /events`), testar `400` e `409` no `curl`/seed |
+| ~5 min | Demonstração ao vivo | Abrir `:4200`, consultar `dev-123`/`dev-789`, trocar para o perfil **Admin** e mostrar a squad inteira vindo do mesmo backend, registrar novo evento (`POST /events`), testar `400` e `409` no `curl`/seed |
 | ~5 min | Decisões técnicas | Chaves `PK`/`SK` (`TS#` em UTC com 9 casas) sem `Scan`, micro-USD, trava transacional do `409`, `limit + 1`, teste de contrato e estados com signals |
 | ~3 min | Aprendizados e evoluções | O que foi novo (DynamoDB/Angular/LocalStack), trade-offs e evoluções para produção (§12 e §13) |
 
@@ -630,11 +716,12 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 | Frontend Angular consumindo a API | §7 |
 | Testes de backend e frontend | §9 |
 | **Diferenciais:** 409 por `event_id` | §5.3 |
-| Paginação com `next_token` e "carregar mais" | §5.4, §7 |
+| Paginação com `next_token` e "carregar mais" | §5.5, §7 |
 | Logs JSON com `request_id` · graceful shutdown · multi-stage com `HEALTHCHECK` e usuário não-root | §4 |
 | CI · Makefile · OpenAPI (`docs/openapi.yaml`) | §1 e `docs/openapi.yaml` |
 | Testes de integração + concorrência com LocalStack | §9 (`contract_test.go`) |
 | Configuração 12-factor validada no startup · CORS restrito · custos em micro-USD | §1, §6, §7 |
+| **Além do pedido:** painel do admin (`GET /overview`) com previsão de fechamento e exportação CSV, listando sem `Scan` | §3, §5.4, §7 e [docs/PAINEL-ADMIN.md](docs/PAINEL-ADMIN.md) |
 
 ---
 

@@ -210,6 +210,68 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /overview:
+    get:
+      summary: Resumo mensal de todos os developers (painel do admin)
+      description: >
+        Retorna o total do mês da squad e uma linha por developer, no mesmo formato do resumo individual,
+        já ordenada por custo decrescente. Developers registrados sem uso no mês entram com totais zerados,
+        em vez de sumir da lista. Sem `404`: uma squad sem developers registrados é um painel zerado.
+      parameters:
+        - name: month
+          in: query
+          required: false
+          description: Mês no formato `AAAA-MM` em UTC (padrão é o mês corrente)
+          schema:
+            type: string
+            pattern: '^\d{4}-\d{2}$'
+            example: '2026-12'
+        - name: limit
+          in: query
+          required: false
+          description: Quantidade de developers por página
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: next_token
+          in: query
+          required: false
+          description: Cursor opaco devolvido pela página anterior
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Resumo da squad no mês
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SquadSummary'
+        '400':
+          description: Parâmetros inválidos (`month`, `limit` ou `next_token`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          description: Método HTTP não permitido
+          headers:
+            Allow:
+              schema:
+                type: string
+                example: GET
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Erro interno
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /health:
     get:
       summary: Verificação de saúde da API e da tabela DynamoDB
@@ -271,8 +333,7 @@ components:
         cost_usd:
           type: number
           minimum: 0
-          # MaxCostUSD: margem de segurança para a conversão a micro-USD em int64,
-          # cujo teto teórico seria ~9,2 trilhões de dólares.
+          # MaxCostUSD: acima disso a conversão a micro-USD estouraria o int64.
           maximum: 1000000000
         timestamp:
           type: string
@@ -380,6 +441,30 @@ components:
           type: string
         message:
           type: string
+
+    SquadSummary:
+      type: object
+      required: [month, total_cost_usd, total_events, developers]
+      properties:
+        month:
+          type: string
+          example: '2026-12'
+        total_cost_usd:
+          type: number
+          description: Soma do custo de todos os developers da página, em USD
+          example: 30.98
+        total_events:
+          type: integer
+          example: 15
+        developers:
+          type: array
+          description: Uma linha por developer, ordenada por custo decrescente
+          items:
+            $ref: '#/components/schemas/Summary'
+        next_token:
+          type: string
+          description: Cursor opaco da próxima página; ausente na última
+          example: ZGV2LTQ1Ng
 
     ErrorResponse:
       type: object
