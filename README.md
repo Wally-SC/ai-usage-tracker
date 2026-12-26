@@ -45,7 +45,7 @@ Pré-requisito: Docker com Compose v2.
 docker compose up --build
 ```
 
-Depois abra **http://localhost:4200** e escolha `dev-123`, `dev-456` ou `dev-789` nos atalhos. **Não há passo manual:**
+Depois abra **http://localhost:4200** e escolha um dos sete developers nos atalhos. **Não há passo manual:**
 
 | Ordem | Serviço | O que faz |
 |:-:|---|---|
@@ -376,17 +376,23 @@ outra página. O teste de contrato cobre esse caso e falha com o código antigo 
 ## 7. Frontend
 
 Uma tela com:
-- campos de developer e mês, com atalhos para `dev-123`, `dev-456` e `dev-789`;
+- campos de developer e mês, com atalhos para os sete developers do seed;
 - formulário recolhível para registrar eventos (`POST /events`);
-- cards de custo total (com média por evento), eventos e última atividade do mês;
+- resumo do mês com uma figura dominante (custo total, com média por evento) e duas de apoio (eventos e última
+  atividade), em vez de três cards de mesmo peso;
+- **previsão de fechamento do mês** junto do custo: o gasto até aqui projetado na proporção dos dias decorridos
+  (`projection.ts`). Não há teto nem bloqueio — a tela informa e projeta, não restringe. A conta é uma regra de
+  três, de propósito: qualquer coisa mais elaborada precisaria de histórico que a tela não carrega e seria
+  difícil de justificar para quem lê o número. O valor sai arredondado ao centavo, porque é estimativa;
 - quantidades sempre com a unidade da ferramenta (`ACUs`, `requisições`, `tokens`);
 - tabela por ferramenta com barra de participação;
 - histórico de eventos em páginas de 5, com **"Carregar mais eventos"** via `next_token` (5 por página para a
-  paginação já aparecer com os dados do seed, que dá até 8 eventos por developer).
+  paginação já aparecer com os dados do seed).
 
 | Arquivo (`frontend/src/app/usage/`) | Papel |
 |---|---|
 | `usage.models.ts` | Interfaces que espelham exatamente o JSON da API (snake_case incluso) |
+| `projection.ts` | Previsão de fechamento do mês; devolve `null` quando não há o que projetar (mês fechado, mês futuro, último dia, sem custo) |
 | `usage-api.ts` | Service: único ponto de HTTP, tipado (`@Service`, o singleton do Angular 22) |
 | `dashboard-state.ts` | União discriminada dos estados da tela, da paginação e do registro de evento |
 | `usage-dashboard.*` | Container: filtros, atalhos, paginação e orquestração |
@@ -468,7 +474,7 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 
 | Grupo | Conteúdo |
 |---|---|
-| 21 válidos | 3 developers (`dev-123`, `dev-456`, `dev-789`), as 3 ferramentas, mês corrente e anteriores. O `dev-789` só tem eventos no mês corrente: no mês anterior ele demonstra o estado vazio (200 zerado, `last_activity: null`) |
+| 36 válidos | 7 developers e as 3 ferramentas, espalhados por 12 meses. Os perfis são diferentes de propósito: `dev-123` tem um evento por mês no ano inteiro, `dev-456` só nos últimos meses, `dev-789` só no mês corrente (no mês anterior ele demonstra o estado vazio: 200 zerado, `last_activity: null`) e `dev-901` nenhum no mês corrente, que é o espelho desse caso |
 | 3 inválidos (400) | Ferramenta desconhecida; `quantity` 0 com custo negativo; UUID inválido + developer vazio + timestamp no futuro |
 | 1 duplicado explícito (409) | Reenvio do `event_id` 1 com outro `developer_id` e `timestamp` para provar idempotência já na primeira execução |
 
@@ -516,6 +522,7 @@ execução (commit feito no Windows), e o LocalStack o recusava em Linux.
 | Resumo em volume alto | Lê todos os eventos do mês | Contadores por mês atualizados na mesma transação da escrita, ou DynamoDB Streams + agregação assíncrona |
 | Autenticação | Inexistente | Token no gateway; o `developer_id` viria do token, não do corpo |
 | URL da API no frontend | Valor padrão `http://localhost:8080` na fábrica do `API_BASE_URL` (trocável por provider, mas fixo no build) | Ler de configuração em tempo de execução: um `config.json` servido pelo nginx e buscado no bootstrap, ou substituição da variável na entrada do contêiner, para a mesma imagem servir qualquer ambiente |
+| Painel da squad (admin) e papéis | Não existe: a modelagem de hoje não lista developers sem `Scan` | Item-registro `PK=DEVS` gravado na transação do evento, mais `GET /developers` e `GET /overview`. O desenho completo, com o custo de cada opção e o que fica de fora, está em **[docs/PAINEL-ADMIN.md](docs/PAINEL-ADMIN.md)** |
 | Ingestão em lote | Um evento por requisição, uma transação cada | `POST /events` aceitando array, em transações de até 50 eventos (o teto de 100 itens dividido pela trava), com resultado por item: lote tudo-ou-nada faria um duplicado derrubar os demais |
 
 ### Roteiro sugerido para os 15 minutos da apresentação
